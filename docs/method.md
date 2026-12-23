@@ -83,6 +83,9 @@ sight or at slopes of different legs.) It reads the LandXML file as any other pr
 integrates the curvature numerically, digs the road into the ground, solves the carrying of earth by dynamic programming over the prices, and
 proves the bound by branch and bound.
 
+It looks at the ground every half metre, the program every metre. Looking at it every 12 cm changes the earthworks of the two roads here by
+0.8 and 0.9 %. So that is how exact the costs are, for these prices and this model of the ground.
+
 It was worth writing. It found, among others:
 
 - earthworks that were 4 % too low, because the tables were smooth where the ground jumps;

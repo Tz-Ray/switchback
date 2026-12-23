@@ -190,7 +190,7 @@ function show(f: Finished | undefined): void {
         (today ? ` Today’s line has a curve of about ${whole(today.sharpest)} m, sharper than the manual now allows for ${speed} mph.` : '');
     const must = findings.filter((x) => x.must);
     const broken = must.filter((x) => !x.kept).length;
-    $('rules').textContent = broken ? `${broken} of ${must.length} rules broken` : `All ${must.length} rules of the design manual kept that were checked`;
+    $('rules').textContent = broken ? `${broken} of ${must.length} rules broken` : `All ${must.length} rules that were checked are kept`;
     $('findings').replaceChildren(
         ...findings.map((x) => {
             const li = make('li');
