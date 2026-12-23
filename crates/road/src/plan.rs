@@ -65,6 +65,9 @@ pub struct Pose {
     pub at: Point,
     pub angle: f64,
     pub curvature: f64,
+    /// How far to the left of the road (negative: to the right) drivers near here look past, on their way to what they must see. 0 where
+    /// nobody has looked, see `Plan::watched`
+    pub view: f64,
 }
 
 /// A piece of road on which the curvature changes evenly from one end to the other: a line, an arc or a spiral.
@@ -116,7 +119,7 @@ impl Element {
     pub fn go(&self, start: Pose, s: f64) -> Pose {
         let o = self.offset(s);
         let u = Point::direction(start.angle);
-        Pose { at: start.at + u * o.x + u.left() * o.y, angle: start.angle + self.turn(s), curvature: self.curvature(s) }
+        Pose { at: start.at + u * o.x + u.left() * o.y, angle: start.angle + self.turn(s), curvature: self.curvature(s), view: 0.0 }
     }
 }
 
@@ -201,7 +204,7 @@ impl Plan {
         }
         let mut plan = Plan {
             elements: Vec::new(),
-            poses: vec![Pose { at: from, angle: lines[0].0, curvature: 0.0 }],
+            poses: vec![Pose { at: from, angle: lines[0].0, curvature: 0.0, view: 0.0 }],
             stations: vec![0.0],
             room: Vec::new(),
             spans: Vec::new(),
@@ -251,10 +254,40 @@ impl Plan {
         let i = self.stations.partition_point(|s| *s <= station).clamp(1, self.elements.len()) - 1;
         self.elements[i].go(self.poses[i], station - self.stations[i])
     }
+
+    /// The same, for a road on which one must see so far
+    pub fn watched(&self, station: f64, sight: f64) -> Pose {
+        let pose = self.at(station);
+        let begins = self.stations.partition_point(|s| *s <= station - sight).max(1) - 1;
+        // On a straight line there is nothing to look past.
+        if self.elements[begins].to == 0.0 && self.elements[begins].from == 0.0 && self.stations[begins + 1] >= station + sight {
+            return pose;
+        }
+        Pose { view: view(&pose, |s| self.at(s).at, station, self.length(), sight), ..pose }
+    }
 }
 
-/// Places of equal distance, about `spacing`, along a line of points as on a map, with its corners rounded a little
-pub fn along(line: &[Point], spacing: f64) -> (Vec<Pose>, f64) {
+/// The line of sight that passes a place at the greatest distance: some drivers are further behind it, some closer.
+fn view(pose: &Pose, at: impl Fn(f64) -> Point, station: f64, length: f64, sight: f64) -> f64 {
+    let forward = Point::direction(pose.angle);
+    let mut most: f64 = 0.0;
+    for behind in [0.3, 0.5, 0.7] {
+        let eye = at((station - behind * sight).max(0.0)) - pose.at;
+        let thing = at((station + (1.0 - behind) * sight).min(length)) - pose.at;
+        let (a, b) = (eye.dot(forward), thing.dot(forward));
+        // If the road turns back within sight, the place where the line crosses may not be between them. Then the middle is good enough.
+        let part = if a < 0.0 && b > 0.0 { a / (a - b) } else { 0.5 };
+        let past = (eye + (thing - eye) * part).dot(forward.left());
+        if past.abs() > most.abs() {
+            most = past;
+        }
+    }
+    most
+}
+
+/// Places of equal distance, about `spacing`, along a line of points as on a map, with its corners rounded a little, for a road on which one
+/// must see so far
+pub fn along(line: &[Point], spacing: f64, sight: f64) -> (Vec<Pose>, f64) {
     let mut lengths = vec![0.0];
     for w in line.windows(2) {
         lengths.push(lengths[lengths.len() - 1] + (w[1] - w[0]).length());
@@ -277,7 +310,9 @@ pub fn along(line: &[Point], spacing: f64) -> (Vec<Pose>, f64) {
         let (u, v) = (m - a, b - m);
         let turn = (u.x * v.y - u.y * v.x).atan2(u.dot(v));
         let ends = i == 0 || i == count - 1;
-        Pose { at: m, angle: (b - a).y.atan2((b - a).x), curvature: if ends { 0.0 } else { 2.0 * turn / (u.length() + v.length()) } }
+        let curvature = if ends { 0.0 } else { 2.0 * turn / (u.length() + v.length()) };
+        let pose = Pose { at: m, angle: (b - a).y.atan2((b - a).x), curvature, view: 0.0 };
+        Pose { view: view(&pose, round, s, total, sight), ..pose }
     };
     ((0..count).map(pose).collect(), step)
 }
@@ -323,7 +358,7 @@ mod tests {
 
     #[test]
     fn an_arc_is_a_circle() {
-        let start = Pose { at: point(3.0, 4.0), angle: 1.0, curvature: 0.02 };
+        let start = Pose { at: point(3.0, 4.0), angle: 1.0, curvature: 0.02, view: 0.0 };
         let arc = Element { length: 300.0, from: 0.02, to: 0.02 };
         let centre = start.at + Point::direction(1.0).left() * 50.0;
         for s in [10.0, 150.0, 300.0] {
@@ -376,6 +411,19 @@ mod tests {
             let turned: f64 = plan.elements.iter().map(|e| e.turn(e.length)).sum();
             near(turned - PI, -lean.atan(), 0.01);
         }
+    }
+
+    #[test]
+    fn a_curve_hides_what_the_manual_says() {
+        // With 305 feet of sight, the line passes 25.6 feet inside a lane with a radius of 450 feet (the formula of WSDOT Exhibit 1260-8).
+        let curve = Curve { centre: point(200.0, 137.5), radius: 137.16, left: true, spiral: 1.0 };
+        let plan = Plan::new(point(0.0, 0.0), &[curve], point(337.0, 400.0)).unwrap();
+        let (sight, middle) = (305.0 * 0.3048, 0.5 * plan.length() - 30.0);
+        near(plan.watched(middle, sight).view, 25.6 * 0.3048, 0.02);
+        assert_eq!(plan.watched(50.0, sight).view, 0.0);
+        // Shortly before the curve there is something to look past, although the road is still straight.
+        let before = plan.watched(plan.spans[0].0 - 10.0, sight);
+        assert!(before.curvature == 0.0 && before.view > 1.0, "{before:?}");
     }
 
     #[test]

@@ -51,6 +51,34 @@ pub fn sight(speed: u32, grade: f64) -> f64 {
     1.47 * v * 2.5 + v * v / (30.0 * (11.2 / 32.2 + grade))
 }
 
+/// How much a curve must be banked by method 5 of AASHTO's Green Book, which the tables of most states follow. `radius` in metres, and `most`
+/// and the result as ratios. Below 1.5 % a road with a crown is good enough, and up to 2 % both sides lean by 2 %.
+pub fn method_5(speed: u32, radius: f64, most: f64) -> f64 {
+    // The friction that is counted on, and how fast cars drive on average
+    let (friction, running) = match speed {
+        ..=25 => (0.23, 24.0),
+        ..=30 => (0.20, 28.0),
+        ..=35 => (0.18, 32.0),
+        ..=40 => (0.16, 36.0),
+        ..=45 => (0.15, 40.0),
+        ..=50 => (0.14, 44.0),
+        ..=55 => (0.13, 48.0),
+        _ => (0.12, 52.0),
+    };
+    let v = f64::from(speed);
+    let bend = FOOT / radius;
+    let (sharpest, corner) = (15.0 * (most + friction) / (v * v), 15.0 * most / (running * running));
+    let h = most * v * v / (running * running) - most;
+    let (s1, s2) = (h / corner, (friction - h) / (sharpest - corner));
+    let middle = corner * (sharpest - corner) * (s2 - s1) / (2.0 * sharpest);
+    let by_friction = if bend <= corner {
+        middle * (bend / corner).powi(2) + s1 * bend
+    } else {
+        middle * ((sharpest - bend) / (sharpest - corner)).powi(2) + h + s2 * (bend - corner)
+    };
+    (v * v * bend / 15.0 - by_friction).clamp(0.0, most)
+}
+
 /// The rules for one speed, in metres and as ratios
 #[derive(Clone, Debug)]
 pub struct Design {
@@ -135,22 +163,26 @@ impl Design {
         (last.1 - 24.0) * FOOT * (k * last.0)
     }
 
-    /// So far from the middle of the road, on the inside of a curve, nothing may be higher than 2 feet above the road, or a driver would
-    /// not see far enough (1260.03(4)).
-    pub fn clear(&self, curvature: f64) -> f64 {
-        let k = curvature.abs();
-        if k < 1e-9 {
-            return 0.0;
-        }
-        let inside = 1.0 / k - self.shape.lane / 2.0; // the middle of the inner lane
-        let angle = (self.sight / (2.0 * inside)).min(std::f64::consts::FRAC_PI_2);
-        self.shape.lane / 2.0 + inside * (1.0 - angle.cos())
+    /// How long the lines of sight are that must be free, along the middle of the road. The lane inside a curve is a little shorter.
+    pub fn watched(&self) -> f64 {
+        self.sight / (1.0 - 0.5 * self.shape.lane / self.radius)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn method_5_gives_the_published_radii() {
+        // Montana Exhibit 3-5 (8 %) and TxDOT table 4-7 (6 %): radius in feet and rate
+        let published =
+            [(40, 0.08, 2510.0, 0.03), (40, 0.08, 1310.0, 0.05), (40, 0.08, 720.0, 0.07), (60, 0.08, 3890.0, 0.04), (60, 0.08, 1820.0, 0.07)];
+        for (speed, most, radius, rate) in published.into_iter().chain([(40, 0.06, 1440.0, 0.04), (40, 0.06, 5230.0, 0.015)]) {
+            let e = method_5(speed, radius * FOOT, most);
+            assert!((e - rate).abs() < 0.0003, "{speed} {radius}: {e}");
+        }
+    }
 
     #[test]
     fn sight_is_that_of_the_manual() {
@@ -167,10 +199,6 @@ mod tests {
         assert!((d.banked(1.0 / d.radius) - 0.08).abs() < 1e-12 && d.banked(0.0) == 0.0);
         assert!((d.wider(1.0 / (300.0 * FOOT)) / FOOT - 9.0).abs() < 1e-9);
         assert!((d.wider(1.0 / (3000.0 * FOOT))).abs() < 1e-9);
-        // The research's example: 305 feet of sight at a radius of 450 feet, measured in the inner lane
-        let inner = Design { sight: 305.0 * FOOT, ..d };
-        let k = 1.0 / (456.0 * FOOT);
-        assert!((inner.clear(k) / FOOT - 6.0 - 25.6).abs() < 0.1, "{}", inner.clear(k) / FOOT);
     }
 
     #[test]

@@ -85,7 +85,7 @@ impl Task<'_> {
 
     fn lay_along(&self, curves: &[Curve], plan: Plan, count: usize, tolerance: f64, strictness: Strictness) -> Result<Layout, Trouble> {
         let step = plan.length() / (count - 1) as f64;
-        let poses = stations(&plan, count);
+        let poses = stations(&plan, count, &self.design);
         if poses.iter().any(|p| !self.terrain.contains(p.at)) {
             return Err(Trouble::Outside);
         }
@@ -105,7 +105,8 @@ impl Task<'_> {
     /// Legs of a road that climbs in bends lie above each other, and the ground between them must not be steeper than a fill can be.
     fn crowding(&self, poses: &[Pose], heights: &[f64], step: f64) -> f64 {
         let shape = &self.design.shape;
-        let road = 2.0 * (shape.lane + shape.shoulder) + shape.ditch;
+        // With half a metre to spare
+        let road = 2.0 * (shape.lane + shape.shoulder) + shape.ditch + 0.5;
         let mut sum = 0.0;
         for (i, (a, za)) in poses.iter().zip(heights).enumerate() {
             let mut most: f64 = 0.0;
@@ -154,7 +155,7 @@ impl<'a> Nearly<'a> {
         let earthworks = (0..layout.poses.len())
             .map(|i| {
                 let (z, earth, by) = (layout.profile.heights[i], certificate.earth[i], 0.25);
-                let at = |by: f64| task.earthworks(&layout.plan.at(i as f64 * layout.step + by), z, earth);
+                let at = |by: f64| task.earthworks(&layout.plan.watched(i as f64 * layout.step + by, task.design.watched()), z, earth);
                 (task.earthworks(&layout.poses[i], z, earth), (at(by) - at(-by)) / (2.0 * by))
             })
             .collect();
@@ -176,7 +177,7 @@ impl<'a> Nearly<'a> {
             let station = i as f64 * step;
             let share = if i == 0 || i == count - 1 { 0.5 * step } else { step };
             if station >= first && station <= last {
-                let pose = plan.at(station);
+                let pose = plan.watched(station, task.design.watched());
                 sum += share * task.earthworks(&pose, *z, certificate.earth[i]);
                 poses.push(pose);
             } else {

@@ -35,20 +35,41 @@ fn grades(task: &Task, layout: &Layout, which: usize) {
     let problem = task.problem(layout.step, &sections, &limits);
     let rules = road::grades::Rules { grade: d.grade, crest: d.crest, sag: d.sag, shortest: d.shortest, worth: 5000.0 };
     match road::grades::build(&problem, rules, &layout.profile.heights, 1e9) {
-        Some(g) => println!(
-            "{which} with {} parabolas: earthworks {:.0} instead of at least {:.0}, {:.0?}",
-            g.vertices.len(),
-            problem.cost(&g.heights(sections.len())),
-            layout.profile.bound,
-            begun.elapsed()
-        ),
+        Some(g) => {
+            println!(
+                "{which} with {} parabolas: earthworks {:.0} instead of at least {:.0}, {:.0?}",
+                g.vertices.len(),
+                problem.cost(&g.heights(sections.len())),
+                layout.profile.bound,
+                begun.elapsed()
+            );
+            let road = road::check::Road { design: d.clone(), plan: layout.plan.clone(), grades: g };
+            let finished = road::check::Finished::new(&road, task.terrain);
+            let mut text = String::new();
+            for f in finished.check() {
+                let word = if f.kept {
+                    "kept"
+                } else if f.must {
+                    "BROKEN"
+                } else {
+                    "not kept"
+                };
+                let at = f.station.map_or(String::new(), |s| format!(" at {s:.0} m"));
+                text += &format!("{which}   {word}: {} ({}): {}, {}{at}\n", f.what, f.clause, f.asked, f.found);
+            }
+            println!("{text}{which}   overtaking on {:.0} %", 100.0 * finished.overtaking());
+        }
         None => println!("{which}: nothing that can be built"),
     }
 }
 
 fn refine(task: &Task, curves: Vec<road::plan::Curve>, which: usize) -> Option<Layout> {
     let begun = Instant::now();
-    let at = |part: f64| Strictness { fine: 150.0 * task.paving, squeeze: part * task.paving, crowd: task.paving / part };
+    let at = |part: f64| Strictness {
+        fine: 150.0 * task.paving * (20.0 / part).sqrt(),
+        squeeze: part * task.paving,
+        crowd: 0.2 * task.paving / part.sqrt(),
+    };
     let curves = fit(task, curves)?;
     let mut r = Refiner::new(task, &curves, 20.0, at(20.0)).ok()?;
     show(&format!("{which} start"), &r.best);
@@ -95,7 +116,7 @@ fn main() {
         to: real[real.len() - 1],
     };
     println!("{}, {} (EPSG {}): {:?}", site.title, site.about, site.epsg, task.design);
-    let (poses, step) = along(&real, 10.0);
+    let (poses, step) = along(&real, 10.0, task.design.watched());
     let length = step * (poses.len() - 1) as f64;
     let sharpest = 1.0 / poses.iter().map(|p| p.curvature.abs()).fold(0.0, f64::max);
     if let Some(p) = task.profile(&poses, step, 1e-5, 150.0 * PAVING) {

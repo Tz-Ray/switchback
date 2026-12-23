@@ -27,14 +27,17 @@ const LOW: f64 = 0.61;
 
 impl Side {
     /// The left and the right side
-    pub fn both(design: &Design, curvature: f64) -> [Side; 2] {
-        let (bank, wider, clear) = (design.banked(curvature), design.wider(curvature), design.clear(curvature));
+    pub fn both(design: &Design, pose: &Pose) -> [Side; 2] {
+        let curvature = pose.curvature;
+        let (bank, wider) = (design.banked(curvature), design.wider(curvature));
         let edge = design.shape.lane + design.shape.shoulder;
         [1.0, -1.0].map(|sign| {
+            // Drivers look from the middle of their lane.
+            let clear = if sign * pose.view > 0.05 { 0.5 * design.shape.lane + sign * pose.view } else { 0.0 };
             if sign * curvature > 0.0 {
                 Side { edge: edge + wider, rise: -bank * (edge + wider), clear }
             } else {
-                Side { edge, rise: bank * edge, clear: 0.0 }
+                Side { edge, rise: bank * edge, clear }
             }
         })
     }
@@ -48,8 +51,10 @@ impl Side {
             return (surface, surface);
         }
         let slope = |from: f64| (offset - from).max(0.0) / design.shape.cut;
-        let highest = slope(self.edge + design.shape.ditch).min(LOW + slope(self.clear));
-        (self.rise - beyond / design.shape.fill, self.rise + highest)
+        // What is seen over is measured from the lane inside, which lies lower than the middle.
+        let over = LOW + self.rise * 0.5 * design.shape.lane / self.edge;
+        let highest = (self.rise + slope(self.edge + design.shape.ditch)).min(over + slope(self.clear));
+        (self.rise - beyond / design.shape.fill, highest.max(self.rise))
     }
 
     /// Where the slopes begin on their way up. What is higher than allowed before that has to go in any case.
@@ -141,7 +146,7 @@ struct Across<'a> {
 impl Across<'_> {
     fn new<'a>(terrain: &'a Terrain, design: &'a Design, pose: &Pose) -> Across<'a> {
         let left = Point::direction(pose.angle).left();
-        let [a, b] = Side::both(design, pose.curvature);
+        let [a, b] = Side::both(design, pose);
         let half = |sign: f64, side: Side| Half {
             terrain,
             design,
@@ -181,8 +186,8 @@ pub struct Cross {
 }
 
 /// Places of equal distance along a road
-pub fn stations(plan: &Plan, count: usize) -> Vec<Pose> {
-    (0..count).map(|i| plan.at(plan.length() * i as f64 / (count - 1) as f64)).collect()
+pub fn stations(plan: &Plan, count: usize, design: &Design) -> Vec<Pose> {
+    (0..count).map(|i| plan.watched(plan.length() * i as f64 / (count - 1) as f64, design.watched())).collect()
 }
 
 /// What digging and filling takes at each station, for all heights
@@ -207,7 +212,7 @@ mod tests {
     }
 
     fn straight() -> Vec<Pose> {
-        stations(&Plan::new(point(100.0, 500.0), &[], point(900.0, 500.0)).unwrap(), 21)
+        stations(&Plan::new(point(100.0, 500.0), &[], point(900.0, 500.0)).unwrap(), 21, &design())
     }
 
     #[test]
@@ -250,14 +255,14 @@ mod tests {
         let cone = Terrain::new(point(0.0, 0.0), 5.0, 201, 201, |p| 200.0 - 0.3 * (p - point(500.0, 500.0)).length());
         let curve = Curve { centre: point(500.0, 500.0), radius: 70.0, left: true, spiral: 0.0 };
         let plan = Plan::new(point(100.0, 430.0), &[curve], point(100.0, 570.0)).unwrap();
-        let pose = plan.at(plan.length() / 2.0);
+        let pose = plan.watched(plan.length() / 2.0, design().watched());
         assert!((pose.curvature - 1.0 / 70.0).abs() < 1e-9);
         let z = cone.height(pose.at) - 1.0;
-        let (bent, same) = (cross(&cone, &design(), &pose, z), cross(&cone, &design(), &Pose { curvature: 0.0, ..pose }, z));
+        let (bent, same) = (cross(&cone, &design(), &pose, z), cross(&cone, &design(), &Pose { curvature: 0.0, view: 0.0, ..pose }, z));
         assert!(bent.areas.0 > same.areas.0 && bent.reach[0] > same.reach[0] + 2.0, "{bent:?} {same:?}");
         // Up to where a driver has to see, nothing is higher than 2 feet above the edge of the road.
-        let [left, right] = Side::both(&design(), pose.curvature);
-        assert!(left.clear > left.edge + 1.0 && left.rise < 0.0 && right.rise > 0.0);
+        let [left, right] = Side::both(&design(), &pose);
+        assert!(left.clear > 3.0 && left.rise < 0.0 && right.rise > 0.0, "{left:?} {right:?}");
         for offset in 0..left.clear as usize {
             assert!(left.allowed(&design(), offset as f64).1 <= LOW);
         }

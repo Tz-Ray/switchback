@@ -2,7 +2,6 @@
 //! keeps the cheapest way to each place, direction and height that it gets to. So what comes out is already a road with curves and grades,
 //! only a rough one.
 
-use crate::corridor::Side;
 use crate::layout::Task;
 use crate::plan::{Curve, Plan, Point};
 use std::cmp::Ordering;
@@ -463,6 +462,6 @@ pub fn fit(task: &Task, mut curves: Vec<Curve>) -> Option<Vec<Curve>> {
 
 /// The widest that the road itself is, from its middle
 pub fn half(task: &Task) -> f64 {
-    let [a, b] = Side::both(&task.design, 1.0 / task.design.radius);
-    a.edge.max(b.edge)
+    let shape = &task.design.shape;
+    shape.lane + shape.shoulder + task.design.wider(1.0 / task.design.radius)
 }
