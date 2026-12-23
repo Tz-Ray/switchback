@@ -23,6 +23,10 @@ pub enum Ends {
 /// The heights in the table of a section, above and below the ground in the middle. Most roads stay close to it.
 const HEIGHTS: [f64; 11] = [0.0, 0.6, 1.3, 2.2, 3.5, 5.5, 8.5, 13.0, 21.0, 40.0, 100.0];
 
+/// Jumps of an area by less than this many square metres are not worth a height in the table, and heights are so many metres apart.
+const SMALL: f64 = 0.3;
+const APART: f64 = 0.03;
+
 /// One half of the road and of its slopes, measured from the middle outwards
 #[derive(Clone, Copy, Debug)]
 pub struct Side {
@@ -33,9 +37,6 @@ pub struct Side {
     /// Up to here nothing may be higher than what a driver can look over.
     pub clear: f64,
 }
-
-/// What a driver can look over: 2 feet
-const LOW: f64 = 0.61;
 
 impl Side {
     /// The left and the right side
@@ -63,8 +64,9 @@ impl Side {
             return (surface, surface);
         }
         let slope = |from: f64| (offset - from).max(0.0) / design.shape.cut;
-        // What is seen over is measured from the lane inside, which lies lower than the middle.
-        let over = LOW + self.rise * 0.5 * design.shape.lane / self.edge;
+        // What hides nothing is as high as the lane inside, which lies lower than the middle, and no higher: over a crest that is just gentle enough,
+        // the line from the eyes of a driver to something of 2 feet passes hardly above the road.
+        let over = self.rise * 0.5 * design.shape.lane / self.edge;
         let highest = (self.rise + slope(self.edge + design.shape.ditch)).min(over + slope(self.clear));
         (self.rise - beyond / design.shape.fill, highest.max(self.rise))
     }
@@ -123,6 +125,25 @@ impl Half<'_> {
             }
         }
         within
+    }
+
+    /// The heights at which a slope only just reaches the ground, and by how much its area jumps if the road gets a little lower (for a cut) or
+    /// higher (for a fill). Small jumps are left out.
+    fn jumps(&mut self, all: &mut Vec<(f64, f64)>) {
+        self.needs(REACH);
+        for (from, sign) in [(self.begins, -1.0), (self.side.edge, 1.0)] {
+            // Seen as a fill: how high the road may be for its slope to end at each place
+            let ends: Vec<f64> = self.needs.iter().map(|n| if sign > 0.0 { n.1 } else { -n.0 }).collect();
+            let mut i = (from / SPACING).ceil() as usize;
+            while i < REACH {
+                let next = (i + 1..=REACH).find(|j| ends[*j] > ends[i]).unwrap_or(REACH);
+                let area: f64 = ends[i..next].iter().map(|e| (ends[i] - e) * SPACING).sum();
+                if area > SMALL {
+                    all.push((sign * ends[i], area));
+                }
+                i = next;
+            }
+        }
     }
 
     /// Adds what a road at this height needs on this side to widths and areas, and says how far it reaches.
@@ -217,15 +238,34 @@ impl Across<'_> {
         if low <= high { (low, high) } else { (0.5 * (low + high), 0.5 * (low + high)) }
     }
 
-    fn section(&mut self) -> Section {
-        let middle = self.middle;
-        let below = HEIGHTS.iter().skip(1).rev().map(|h| middle - h);
-        let heights: Vec<f64> = below.chain(HEIGHTS.iter().map(|h| middle + h)).collect();
+    /// A table with these heights, and with those just before the jumps that lie between them
+    fn table(&mut self, mut heights: Vec<f64>) -> Section {
+        if self.halves[0].ends == Ends::Exactly {
+            let (lowest, highest) = (heights[0], heights[heights.len() - 1]);
+            let mut jumps = Vec::new();
+            self.halves.iter_mut().for_each(|h| h.jumps(&mut jumps));
+            jumps.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let mut kept: Vec<f64> = Vec::new();
+            for (z, _) in jumps {
+                if z > lowest + APART && z < highest - APART && kept.iter().all(|k| (k - z).abs() > APART) {
+                    kept.push(z);
+                }
+            }
+            heights.retain(|h| kept.iter().all(|k| (k - h).abs() > APART));
+            heights.extend(kept);
+            heights.sort_by(f64::total_cmp);
+        }
         let crosses: Vec<Cross> = heights.iter().map(|z| self.cross(*z)).collect();
         let of = |f: fn(&Cross) -> (f64, f64)| -> Vec<(f64, f64)> { crosses.iter().map(f).collect() };
         let mut section = Section::new(&heights, &of(|c| c.widths), &of(|c| c.areas));
         section.within = self.within();
         section
+    }
+
+    fn section(&mut self) -> Section {
+        let middle = self.middle;
+        let below = HEIGHTS.iter().skip(1).rev().map(|h| middle - h);
+        self.table(below.chain(HEIGHTS.iter().map(|h| middle + h)).collect())
     }
 }
 
@@ -246,6 +286,12 @@ pub fn stations(plan: &Plan, count: usize, design: &Design) -> Vec<Pose> {
 /// What digging and filling takes at one station, for all heights
 pub fn section(terrain: &Terrain, design: &Design, pose: &Pose, ends: Ends) -> Section {
     Across::new(terrain, design, pose, ends).section()
+}
+
+/// The same, but only for heights that are at most `by` above or below `z`, and all the closer to the truth
+pub fn section_around(terrain: &Terrain, design: &Design, pose: &Pose, z: f64, by: f64) -> Section {
+    let heights = (-4..=4).map(|i| z + by * f64::from(i) / 4.0).collect();
+    Across::new(terrain, design, pose, Ends::Exactly).table(heights)
 }
 
 /// What digging and filling takes at each station, for all heights
@@ -308,6 +354,28 @@ mod tests {
     }
 
     #[test]
+    fn the_table_never_says_more_than_is_true() {
+        let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 0.5 * p.y + 1.5 * (p.y * 0.13).sin() + 1.5 * (p.x * 0.11).cos());
+        let design = design();
+        let (mut more, mut less): (f64, f64) = (0.0, 0.0);
+        for i in 0..40 {
+            let pose = Pose { at: point(260.0 + 7.0 * f64::from(i), 500.0 - 3.0 * f64::from(i)), ..straight()[3] };
+            let section = section(&hill, &design, &pose, Ends::Exactly);
+            for k in -160..160 {
+                let z = hill.height(pose.at) + 0.05 * f64::from(k);
+                let areas = cross(&hill, &design, &pose, z).areas;
+                for off in [section.cut(z).value - areas.0, section.fill(z).value - areas.1] {
+                    more = more.max(off);
+                    less = less.max(-off);
+                }
+            }
+        }
+        println!("the table says up to {more:.2} more and {less:.2} less");
+        // Between the heights of the table it is an estimate, but a close one.
+        assert!(more < 1.5 && less > 20.0);
+    }
+
+    #[test]
     fn earthworks_change_evenly_if_slopes_end_gradually() {
         // A hillside as steep as a fill, with bumps that a slope may just miss
         let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 0.5 * p.y + 1.5 * (p.y * 0.13).sin() + 1.5 * (p.x * 0.11).cos());
@@ -315,7 +383,8 @@ mod tests {
         let jump = |ends: Ends| {
             let fill = |by: f64| {
                 let pose = Pose { at: point(260.0 + by, 500.0 + by), ..straight()[3] };
-                section(&hill, &design, &pose, ends).fill(hill.height(point(260.0, 500.0)) + 1.0).value
+                let z = hill.height(point(260.0, 500.0)) + 1.0;
+                if ends == Ends::Exactly { cross(&hill, &design, &pose, z).areas.1 } else { section(&hill, &design, &pose, ends).fill(z).value }
             };
             let all: Vec<f64> = (0..400).map(|i| fill(0.05 * f64::from(i))).collect();
             all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max)
@@ -357,7 +426,7 @@ mod tests {
         let [left, right] = Side::both(&design(), &pose);
         assert!(left.clear > 3.0 && left.rise < 0.0 && right.rise > 0.0, "{left:?} {right:?}");
         for offset in 0..left.clear as usize {
-            assert!(left.allowed(&design(), offset as f64).1 <= LOW);
+            assert!(left.allowed(&design(), offset as f64).1 <= 0.0);
         }
     }
 }

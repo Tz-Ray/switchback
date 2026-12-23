@@ -19,5 +19,6 @@ test('the map says the heights that the engine sees', () => {
     const place = (i: number, j: number): [number, number] => [about.corner[0] + about.cell * i, about.corner[1] + about.cell * j];
     assert.ok(Math.abs(map.height(place(17, 40)) - at(17, 40)) < 1e-6);
     assert.ok(Math.abs(map.height(place(17.5, 40)) - (at(17, 40) + at(18, 40)) / 2) < 1e-6);
+    assert.ok(Math.abs(map.drawn(place(17.5, 40.5)) - (at(17, 40) + at(18, 41)) / 2) < 1e-6);
     assert.ok(map.contains(place(0, 0)) && !map.contains(place(-1, 0)) && !map.contains(place(3, 3), 50));
 });

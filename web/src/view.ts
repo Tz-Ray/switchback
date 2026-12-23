@@ -297,11 +297,12 @@ export class View {
         for (let i = 0; i < count; i++) {
             const p = [0, 1, 2, 3, 4].map((k): V3 => [across[15 * i + 3 * k]! - cx, across[15 * i + 3 * k + 1]! - cy, across[15 * i + 3 * k + 2]!]);
             const [toeA, edgeA, middle, edgeB, toeB] = p as [V3, V3, V3, V3, V3];
+            for (const toe of [toeA, toeB]) toe[2] = map.drawn([toe[0] + cx, toe[1] + cy]);
             const width = (e: V3): number => Math.hypot(e[0] - middle[0], e[1] - middle[1]);
             const beyond = (edge: V3, toe: V3): V3 => {
                 const far = Math.hypot(toe[0] - edge[0], toe[1] - edge[1]) || 1;
-                const [x, y] = [toe[0] + (3 * (toe[0] - edge[0])) / far, toe[1] + (3 * (toe[1] - edge[1])) / far];
-                return [x, y, map.height([x + cx, y + cy]) - 0.4];
+                const [x, y] = [toe[0] + (4 * (toe[0] - edge[0])) / far, toe[1] + (4 * (toe[1] - edge[1])) / far];
+                return [x, y, map.drawn([x + cx, y + cy]) - 1.5];
             };
             const kind = (edge: V3, toe: V3): number => (toe[2] > edge[2] ? CUT : FILL);
             const [a, b] = [kind(edgeA, toeA), kind(edgeB, toeB)];

@@ -9,13 +9,14 @@ pub use report::{Report, read_curves, report};
 pub use site::Site;
 
 use road::check::{Finding, Finished, Road, SPACING};
-use road::corridor::{Ends, cross, sections};
+use road::corridor::{Ends, cross, section_around, sections};
 use road::design::Design;
 use road::grades::{Grades, Rules, build, polish};
 use road::layout::{Layout, Refiner, Task};
 use road::plan::{Curve, Plan, Point, Pose, along};
-use road::profile::{Prices, Profile};
+use road::profile::{Limits, Prices, Profile};
 use road::search::{Search, fit};
+use road::section::Section;
 use road::terrain::Terrain;
 
 /// In dollars per cubic metre, and for hauling per cubic metre and metre. docs/research.md says where they come from.
@@ -50,6 +51,8 @@ pub struct Built {
     /// What its earthworks cost with the profile that can be built
     pub earthworks: f64,
     pub findings: Vec<Finding>,
+    /// No profile along this line that obeys the rules has cheaper earthworks than this, on the ground itself.
+    pub bound: f64,
 }
 
 impl Built {
@@ -132,21 +135,51 @@ pub fn finish(task: &Task, curves: &[Curve], tell: &dyn Fn(News)) -> Option<Buil
         let sections = sections(task.terrain, d, &layout.poses, task.ends);
         let limits = task.limits(&layout.poses, &sections);
         let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
-        let Some(found) = (match &grades {
-            None => build(&problem, rules, &layout.profile.heights, 1e9),
-            Some(rough) => polish(&problem, rules, rough, 1e9),
-        }) else {
-            break;
-        };
-        if spacing > FINE {
-            grades = Some(found);
+        let Some(rough) = &grades else {
+            grades = build(&problem, rules, &layout.profile.heights, 1e9);
+            if grades.is_none() {
+                break;
+            }
             continue;
+        };
+        let judge = |grades: Grades| {
+            // What it costs is measured on the ground itself, not in the tables that the search for the profile uses.
+            let earthworks = problem.cost_of(&areas(task, &layout.poses, &grades.heights(sections.len())));
+            let road = Road { design: d.clone(), plan: layout.plan.clone(), grades };
+            let findings = Finished::new(&road, task.terrain).check();
+            let broken = findings.iter().filter(|f| f.must && !f.kept).count();
+            (broken, earthworks, road, findings)
+        };
+        // Where the banking changes on a crest, the lane bends a little more than the profile says, and may hide something from a driver. Then
+        // crests become gentler.
+        let mut best = None;
+        for gentler in [1.0, 0.92, 0.84] {
+            let rules = Rules { crest: gentler * rules.crest, ..rules };
+            let Some(mut now) = polish(&problem, rules, rough, 1e9).map(judge) else { break };
+            // On steep ground a slope that just reaches a bump saves much. The tables, being convex, cannot show that for all heights at once. So
+            // they are made anew for the heights around the road, closer and closer.
+            for by in [6.0, 3.0, 1.5, 0.75] {
+                let heights = now.2.grades.heights(sections.len());
+                let around = |(pose, z): (&Pose, &f64)| section_around(task.terrain, d, pose, *z, by);
+                let near: Vec<Section> = layout.poses.iter().zip(&heights).map(around).collect();
+                let closer = |(l, z): (&Limits, &f64)| Limits { lowest: l.lowest.max(z - by), highest: l.highest.min(z + by), ..*l };
+                let limits: Vec<Limits> = limits.iter().zip(&heights).map(closer).collect();
+                let problem = task.problem(layout.step, &near, &limits, &layout.pairs);
+                if let Some(next) = polish(&problem, rules, &now.2.grades, 1e9).map(judge)
+                    && (next.0, next.1) < (now.0, now.1)
+                {
+                    now = next;
+                }
+            }
+            if best.as_ref().is_none_or(|b: &(usize, f64, Road, Vec<Finding>)| now.0 < b.0) {
+                best = Some(now);
+            }
+            if best.as_ref().is_some_and(|b| b.0 == 0) {
+                break;
+            }
         }
-        // What it costs is measured on the ground itself, not in the tables that the search for the profile uses.
-        let earthworks = problem.cost_of(&areas(task, &layout.poses, &found.heights(sections.len())));
-        let road = Road { design: d.clone(), plan: layout.plan.clone(), grades: found };
-        let findings = Finished::new(&road, task.terrain).check();
-        let built = Built { findings, road, layout, earthworks };
+        let Some((_, earthworks, road, findings)) = best else { break };
+        let built = Built { findings, road, bound: task.proven(&layout), layout, earthworks };
         tell(News::Finished(&built));
         return Some(built);
     }

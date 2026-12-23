@@ -64,7 +64,7 @@ impl Talk {
             News::Stricter(layout) => describe(layout),
             News::Finished(built) => {
                 let broken: Vec<&str> = built.findings.iter().filter(|f| f.must && !f.kept).map(|f| f.what).collect();
-                let over = 100.0 * (built.earthworks / built.layout.profile.bound - 1.0);
+                let over = 100.0 * (built.earthworks / built.bound - 1.0);
                 let parabolas = built.road.grades.vertices.len();
                 let cost = built.cost(job::PAVING) / 1e6;
                 format!("{cost:.2} million with {parabolas} parabolas, whose earthworks are {over:.1} % above the least; broken: {broken:?}")

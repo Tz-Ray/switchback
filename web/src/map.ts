@@ -39,15 +39,28 @@ export class GroundMap {
         return a >= inside && b >= inside && a <= cell * (columns - 1) - inside && b <= cell * (rows - 1) - inside;
     }
 
-    height([x, y]: Place): number {
-        const { corner, cell, columns, rows, lowest, unit } = this.about;
+    /** The cell of a place, and where in it */
+    private cellOf([x, y]: Place): [number, number, number] {
+        const { corner, cell, columns, rows } = this.about;
         const a = Math.min(Math.max((x - corner[0]) / cell, 0), columns - 1.0001);
         const b = Math.min(Math.max((y - corner[1]) / cell, 0), rows - 1.0001);
-        const [i, j] = [Math.floor(a), Math.floor(b)];
-        const [p, q, k] = [a - i, b - j, j * columns + i];
+        return [Math.floor(b) * columns + Math.floor(a), a % 1, b % 1];
+    }
+
+    height(place: Place): number {
+        const { columns, lowest, unit } = this.about;
+        const [k, p, q] = this.cellOf(place);
         const h = this.heights;
         const low = h[k]! * (1 - p) + h[k + 1]! * p;
         const high = h[k + columns]! * (1 - p) + h[k + columns + 1]! * p;
         return lowest + unit * (low * (1 - q) + high * q);
+    }
+
+    /** The height of the ground as it is drawn: each cell is two triangles, not a curved surface. */
+    drawn(place: Place): number {
+        const { columns, lowest, unit } = this.about;
+        const [k, p, q] = this.cellOf(place);
+        const [a, b, c, d] = [this.heights[k]!, this.heights[k + 1]!, this.heights[k + columns]!, this.heights[k + columns + 1]!];
+        return lowest + unit * (p > q ? a + p * (b - a) + q * (d - b) : a + q * (c - a) + p * (d - c));
     }
 }

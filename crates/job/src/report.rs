@@ -92,7 +92,7 @@ pub fn report(site: &Site, task: &Task, built: &Built, today: Option<&Today>) ->
         },
         // Together with the ground, these prices prove that no profile on this line costs less than the bound.
         "proof": {
-            "bound": layout.profile.bound,
+            "bound": built.bound,
             "ideal": layout.profile.cost,
             "step": layout.step,
             "earth": c.earth, "rise": c.rise, "fall": c.fall, "crest": c.crest, "sag": c.sag, "lowest": c.lowest, "highest": c.highest,

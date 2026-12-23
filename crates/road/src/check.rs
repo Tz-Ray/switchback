@@ -95,22 +95,29 @@ impl<'a> Finished<'a> {
         };
         let (eye, z) = place(from);
         let z = z + EYE;
-        let steps = (most / self.step).ceil() as usize;
-        for n in 1..=steps {
-            let to = if forward { from + n } else { from.wrapping_sub(n) };
-            if to >= self.poses.len() {
+        // Whether something so many stations ahead is hidden, for the one before it `part` = 0
+        let hidden = |n: usize, part: f64| {
+            let (there, before) = if forward { (from + n, from + n - 1) } else { (from - n, from - n + 1) };
+            let ((a, low), (b, high)) = (place(before), place(there));
+            let (thing, top) = (a + (b - a) * part, low + (high - low) * part + height);
+            let samples = 2 * n;
+            (1..samples).any(|k| {
+                let part = k as f64 / samples as f64;
+                self.ground(eye + (thing - eye) * part, from.min(there), from.max(there)) > z + (top - z) * part + 1e-3
+            })
+        };
+        let left = if forward { self.poses.len() - 1 - from } else { from };
+        for n in 1..=(most / self.step).ceil() as usize {
+            if n > left {
                 return most; // the end of the road
             }
-            let (thing, height_there) = place(to);
-            let top = height_there + height;
-            let (first, last) = (from.min(to), from.max(to));
-            let samples = 2 * n;
-            let hidden = (1..samples).any(|k| {
-                let part = k as f64 / samples as f64;
-                self.ground(eye + (thing - eye) * part, first, last) > z + (top - z) * part + 1e-3
-            });
-            if hidden {
-                return (n - 1) as f64 * self.step;
+            if hidden(n, 1.0) {
+                let (mut seen, mut unseen) = (0.0, 1.0);
+                for _ in 0..7 {
+                    let middle = 0.5 * (seen + unseen);
+                    *(if hidden(n, middle) { &mut unseen } else { &mut seen }) = middle;
+                }
+                return (((n - 1) as f64 + seen) * self.step).min(most);
             }
         }
         most
@@ -248,7 +255,7 @@ impl<'a> Finished<'a> {
         let most = 3.0 * d.sight;
         let (sight, at) = self.least(|i| self.sees(i, true, THING, most).min(self.sees(i, false, THING, most)));
         let asked = format!("something of 2 ft, {} ahead", feet(d.sight));
-        add("What a driver sees", "WSDOT 1260.03", true, sight >= d.sight - self.step, asked, feet(sight), Some(at));
+        add("What a driver sees", "WSDOT 1260.03", true, sight >= d.sight - 0.05, asked, feet(sight), Some(at));
         let (reach, at) = self.least(|i| -self.crosses[i].reach[0].max(self.crosses[i].reach[1]));
         add("Slopes reach the ground", "geometry", true, -reach < 59.5, "within 60 m".into(), format!("{:.0} m", -reach), Some(at));
         let (over, at) = self.overlap();

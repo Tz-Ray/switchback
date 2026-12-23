@@ -38,7 +38,7 @@ pub fn show(site: &Site, task: &Task, best: &Built, out: Option<&Path>) -> Resul
     println!(
         "  earthworks  {:6.2} million; on this line, no profile within the rules costs less than {:.2}",
         best.earthworks / 1e6,
-        layout.profile.bound / 1e6
+        best.bound / 1e6
     );
     println!("  together    {:6.2} million", best.cost(task.paving) / 1e6);
     println!(

@@ -38,7 +38,7 @@ WIDTHS = [(3000, 24), (2000, 26), (1000, 27), (800, 28), (600, 29), (500, 30), (
 LANE, SHOULDER, DITCH, CUT, FILL = 12 * FOOT, 4 * FOOT, 4 * FOOT, 1.0, 1.5
 REACH = 60.0
 # While a road is planned, its slopes have to reach the ground a little earlier.
-EARLIER = 57.0
+EARLIER = 57
 
 
 class Failure(Exception):
@@ -181,7 +181,7 @@ class Section:
             edge = LANE + SHOULDER + (rules.wider(k) if inside else 0)
             rise = rules.banked(k) * edge * (-1 if inside else 1)
             clear = LANE / 2 + sign * view if sign * view > 0.05 else 0.0
-            over = 2 * FOOT + rise * LANE / 2 / edge
+            over = rise * LANE / 2 / edge
             strips = []
             for i in range(int(REACH / self.STEP) + 1):
                 offset = i * self.STEP
@@ -210,12 +210,18 @@ class Section:
         return most
 
     def within(self):
-        """Below the first height a cut does not reach the ground early enough, and above the second a fill does not."""
+        """Below the first height a cut does not reach the ground early enough, and above the second a fill does not. The rule says that the
+        ground is looked at every metre, and where the slope begins, between two of these places."""
         low, high = -math.inf, math.inf
         for _, edge, begins, strips in self.sides:
-            near = [(i * self.STEP, strip) for i, strip in enumerate(strips) if i * self.STEP <= EARLIER]
-            low = max(low, min(s[0] for offset, s in near if offset >= begins))
-            high = min(high, max(s[1] for offset, s in near if offset >= edge))
+            metres = strips[:: round(1 / self.STEP)][: EARLIER + 1]
+
+            def there(offset, which):
+                i = min(int(offset), EARLIER - 1)
+                return metres[i][which] + min(offset - i, 1) * (metres[i + 1][which] - metres[i][which])
+
+            low = max(low, min([there(begins, 0)] + [m[0] for offset, m in enumerate(metres) if offset >= begins]))
+            high = min(high, max([there(edge, 1)] + [m[1] for offset, m in enumerate(metres) if offset >= edge]))
         return (low, high) if low <= high else ((low + high) / 2,) * 2
 
     def areas(self, z):
@@ -389,8 +395,7 @@ def main():
             sum_ += share[i] * (of_cut * c + of_fill * f) + pull[i] * heights[i]
         else:
             sum_ += least(s, of_cut, of_fill, pull[i], share[i], s.middle - 100, s.middle + 100)
-    # On real ground, areas are a little more than in the tables of the program, which leave out all jumps. So this bound may be higher.
-    check(-0.002 < sum_ / proof["bound"] - 1 < 0.05, "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
+    check(abs(sum_ / proof["bound"] - 1) < 0.004, "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
     check(sum_ <= cost, "this road is not cheaper than the bound", f"it costs {100 * (cost / sum_ - 1):.2f} % more")
     print(f"\n{'Everything is as it was said to be.' if not check.failed else f'{check.failed} things are not as they should be.'}")
     return 1 if check.failed else 0

@@ -474,6 +474,15 @@ impl Problem<'_> {
     /// that it obeys, price times (what is used of the limit - the limit) is not above 0, so adding that makes the sum no larger. What comes
     /// out is a sum with one part for each station, which is not below the sum of the least values of its parts.
     pub fn bound(&self, certificate: &Certificate) -> f64 {
+        self.bound_with(certificate, |i, [cut, fill, tilt], fixed| match fixed {
+            Some(z) => cut * self.sections[i].cut(z).value + fill * self.sections[i].fill(z).value + tilt * z,
+            None => self.sections[i].least(cut, fill, tilt),
+        })
+    }
+
+    /// The same, for areas from somewhere else. `least` is told a station, the factors of its cut, of its fill and of its height, and the height
+    /// if that is fixed. It says the least sum.
+    pub fn bound_with(&self, certificate: &Certificate, least: impl Fn(usize, [f64; 3], Option<f64>) -> f64) -> f64 {
         let (n, p, h) = (self.sections.len(), &self.prices, self.step);
         // Whatever comes in, only prices that are allowed are used.
         let mut earth: Vec<f64> = certificate.earth.iter().map(|e| e.clamp(p.worth().0, p.worth().1)).collect();
@@ -510,18 +519,10 @@ impl Problem<'_> {
         for i in 0..n {
             let share = self.share(i);
             let (cut, fill) = (share * (p.cut - earth[i] * p.yields), share * (p.fill + earth[i]));
-            let section = &self.sections[i];
-            sum += match i {
-                0 => self.fixed(section, cut, fill, tilt[i], self.start),
-                i if i == n - 1 => self.fixed(section, cut, fill, tilt[i], self.end),
-                _ => section.least(cut, fill, tilt[i]),
-            };
+            let fixed = if i == 0 { Some(self.start) } else { (i == n - 1).then_some(self.end) };
+            sum += least(i, [cut, fill, tilt[i]], fixed);
         }
         sum
-    }
-
-    fn fixed(&self, section: &Section, cut: f64, fill: f64, tilt: f64, z: f64) -> f64 {
-        cut * section.cut(z).value + fill * section.fill(z).value + tilt * z
     }
 
     fn rules(&self, fine: f64) -> Vec<Rule> {
