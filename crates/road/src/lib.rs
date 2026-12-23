@@ -9,6 +9,7 @@ pub mod landxml;
 pub mod layout;
 pub mod plan;
 pub mod profile;
+pub mod quadratic;
 pub mod search;
 pub mod section;
 pub mod terrain;

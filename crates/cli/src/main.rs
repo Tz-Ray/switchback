@@ -4,10 +4,10 @@ mod output;
 mod site;
 
 use road::check::{Finished, Road};
-use road::corridor::sections;
+use road::corridor::{cross, sections};
 use road::design::Design;
 use road::grades::{Rules, build};
-use road::layout::{Layout, Refiner, STRICT, Strictness, Task};
+use road::layout::{Layout, Refiner, Task};
 use road::plan::{Curve, along};
 use road::profile::Prices;
 use road::search::{Search, fit};
@@ -27,7 +27,8 @@ const HELP: &str = "switchback SITE.json [options]
 Lays out the cheapest road it can find between the ends of the road of today, and checks it against the design manual.
 
   --out FOLDER    where to write road.json and road.xml (LandXML); without it, nothing is written
-  --tries N       how many different searches to begin with (4)
+  --searches N    how many different searches to begin with (4); each finds two lines
+  --tries N       how many of the best of these lines are worked out (4)
   --speed MPH     the design speed (as the site says)
   --quiet         only the result";
 
@@ -37,20 +38,22 @@ const WAYS: [(f64, f64); 8] = [(1.5, 0.95), (1.5, 0.85), (1.2, 0.95), (1.2, 0.85
 struct Options {
     site: PathBuf,
     out: Option<PathBuf>,
+    searches: usize,
     tries: usize,
     speed: Option<u32>,
     quiet: bool,
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { site: PathBuf::new(), out: None, tries: 4, speed: None, quiet: false };
+    let mut o = Options { site: PathBuf::new(), out: None, searches: 4, tries: 4, speed: None, quiet: false };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         let number = |text: String| text.parse::<u32>().map_err(|_| format!("{arg}: {text} is not a number"));
         match arg.as_str() {
             "--out" => o.out = Some(value()?.into()),
-            "--tries" => o.tries = number(value()?)?.clamp(1, WAYS.len() as u32) as usize,
+            "--searches" => o.searches = number(value()?)?.clamp(1, WAYS.len() as u32) as usize,
+            "--tries" => o.tries = number(value()?)?.max(1) as usize,
             "--speed" => o.speed = Some(number(value()?)?),
             "--quiet" => o.quiet = true,
             "--help" | "-h" => return Err(HELP.into()),
@@ -89,14 +92,15 @@ fn describe(l: &Layout) -> String {
     format!("{:.0} m, {} curves, {:.2} million{over}", l.plan.length(), l.curves.len(), l.cost / 1e6)
 }
 
+/// While a road is still being improved, breaking a rule by a metre costs as much as so many metres of road.
+const FINES: [f64; 3] = [150.0, 500.0, 1500.0];
+
 /// Moves the curves until that no longer helps, while broken rules become dearer and dearer.
 fn refine(task: &Task, curves: Vec<Curve>, talk: &dyn Fn(&str)) -> Option<Vec<Curve>> {
-    // Breaking a rule by a metre costs so many metres of road, and a vanishing straight line so much.
-    let at = |fine: f64, squeeze: f64| Strictness { fine: fine * task.paving, squeeze: squeeze * task.paving };
-    let mut r = Refiner::new(task, &fit(task, curves)?, COARSE, at(150.0, 20.0)).ok()?;
+    let mut r = Refiner::new(task, &fit(task, curves)?, COARSE, FINES[0] * PAVING).ok()?;
     talk(&describe(&r.best));
-    for (fine, squeeze) in [(150.0, 20.0), (500.0, 2.0), (1500.0, 0.1)] {
-        r.stricter(at(fine, squeeze));
+    for fine in FINES {
+        r.stricter(fine * PAVING);
         loop {
             for _ in 0..80 {
                 if !r.step() {
@@ -113,7 +117,7 @@ fn refine(task: &Task, curves: Vec<Curve>, talk: &dyn Fn(&str)) -> Option<Vec<Cu
 }
 
 fn finish(task: &Task, curves: &[Curve], talk: &dyn Fn(&str)) -> Option<Built> {
-    let layout = match task.lay(curves, FINE, 1e-6, STRICT) {
+    let layout = match task.lay(curves, FINE, 1e-6, f64::INFINITY) {
         Ok(layout) => layout,
         Err(trouble) => {
             talk(&format!("given up: {trouble:?}"));
@@ -129,14 +133,20 @@ fn finish(task: &Task, curves: &[Curve], talk: &dyn Fn(&str)) -> Option<Built> {
         talk("given up: no profile that can be built");
         return None;
     };
-    let earthworks = problem.cost(&grades.heights(sections.len()));
+    let heights = grades.heights(sections.len());
+    let told = problem.cost(&heights);
+    let earthworks = problem.cost_of(&areas(task, &layout.poses, &heights));
     let road = Road { design: d.clone(), plan: layout.plan.clone(), grades };
     let findings = Finished::new(&road, task.terrain).check();
     let broken: Vec<&str> = findings.iter().filter(|f| f.must && !f.kept).map(|f| f.what).collect();
     let cost = task.paving * layout.plan.length() + earthworks;
     let over = 100.0 * (earthworks / layout.profile.bound - 1.0);
     let parabolas = road.grades.vertices.len();
-    talk(&format!("{:.2} million with {parabolas} parabolas, whose earthworks are {over:.1} % above the least; broken: {broken:?}", cost / 1e6));
+    talk(&format!(
+        "{:.2} million with {parabolas} parabolas, whose earthworks are {over:.1} % above the least (the tables say {:.2} million); broken: {broken:?}",
+        cost / 1e6,
+        told / 1e6
+    ));
     Some(Built { broken: broken.len(), road, layout, earthworks })
 }
 
@@ -150,25 +160,46 @@ fn run() -> Result<(), String> {
     // While the line is moved, grades and curves keep a little in reserve for the profile that can be built.
     let careful = Task { design: task.design.gentler(0.97), ..task };
     let talk = Talk { quiet: o.quiet, begun: Instant::now() };
-    let one = |which: usize| {
+    let look = |which: usize| {
         let (haste, gentler) = WAYS[which];
-        let say = |what: &str| talk.say(which, what);
         let mut search = Search::new(&task);
         (search.haste, search.gentler) = (haste, gentler);
-        let curves = search.run()?;
-        say(&format!("found a line with {} curves for roughly {:.2} million", curves.len(), search.found / 1e6));
-        drop(search);
-        finish(&task, &refine(&careful, curves, &say)?, &say)
+        let mut found = Vec::new();
+        // The second time it looks somewhere else.
+        for _ in 0..2 {
+            let Some(curves) = search.run() else { break };
+            if let Ok(layout) = careful.lay(&curves, COARSE, 1e-5, FINES[0] * PAVING) {
+                talk.say(which, &format!("found {} (it looked like {:.2})", describe(&layout), search.found / 1e6));
+                found.push((layout.total(), curves));
+            }
+        }
+        found
+    };
+    let mut lines: Vec<(f64, Vec<Curve>)> = std::thread::scope(|s| {
+        let look = &look;
+        let all: Vec<_> = (0..o.searches).map(|i| s.spawn(move || look(i))).collect();
+        all.into_iter().filter_map(|t| t.join().ok()).flatten().collect()
+    });
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lines.truncate(o.tries);
+    let one = |which: usize, curves: &[Curve]| {
+        let say = |what: &str| talk.say(which, what);
+        finish(&task, &refine(&careful, curves.to_vec(), &say)?, &say)
     };
     let mut results: Vec<Built> = std::thread::scope(|s| {
         let one = &one;
-        let all: Vec<_> = (0..o.tries).map(|i| s.spawn(move || one(i))).collect();
+        let all: Vec<_> = lines.iter().enumerate().map(|(i, (_, curves))| s.spawn(move || one(i, curves))).collect();
         all.into_iter().filter_map(|t| t.join().ok().flatten()).collect()
     });
     let cost = |r: &Built| PAVING * r.layout.plan.length() + r.earthworks;
     results.sort_by(|a, b| a.broken.cmp(&b.broken).then(cost(a).total_cmp(&cost(b))));
     let best = results.first().ok_or("found no road between these places for this speed")?;
     output::report(&site, &task, best, &today, o.out.as_deref())
+}
+
+/// Cut and fill at each station, straight from the ground
+pub fn areas(task: &Task, poses: &[road::plan::Pose], heights: &[f64]) -> Vec<(f64, f64)> {
+    poses.iter().zip(heights).map(|(pose, z)| cross(task.terrain, &task.design, pose, *z).areas).collect()
 }
 
 /// The road of today with the best profile that the ground offers it: its places, their distance, and what it costs

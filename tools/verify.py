@@ -10,6 +10,7 @@ the rules, costs less than the bound. Needs nothing but Python.
 
 import argparse
 import array
+import heapq
 import json
 import math
 import sys
@@ -228,15 +229,37 @@ class Section:
         return cut, fill
 
 
-def least(f, low, high):
-    """The least value of a convex function, by thirds"""
-    for _ in range(45):
-        a, b = low + (high - low) / 3, high - (high - low) / 3
-        if f(a) <= f(b):
-            high = b
-        else:
-            low = a
-    return f((low + high) / 2)
+def least(section, cut, fill, tilt, share, low, high):
+    """No height between `low` and `high` gives less than this for `share * (cut * its cut + fill * its fill) + tilt * height`, and one gives
+    hardly more.
+
+    On real ground areas jump, so nothing smooth or convex is taken for granted. But the higher the road, the smaller the cut and the larger the
+    fill. So between two heights it cannot be less than with the cut of the upper and the fill of the lower one. Whatever range could be the
+    lowest is divided until nothing is left to gain."""
+    known = {}
+
+    def areas(z):
+        if z not in known:
+            known[z] = section.areas(z)
+        return known[z]
+
+    def value(z):
+        c, f = areas(z)
+        return share * (cut * c + fill * f) + tilt * z
+
+    def under(a, b):
+        return share * (cut * areas(b)[0] + fill * areas(a)[1]) + min(tilt * a, tilt * b)
+
+    best = min(value(low), value(high))
+    ranges = [(under(low, high), low, high)]
+    while True:
+        lowest, a, b = heapq.heappop(ranges)
+        if best - lowest <= 0.5 + 1e-5 * abs(best) or b - a < 1e-3:
+            return lowest
+        middle = (a + b) / 2
+        best = min(best, value(middle))
+        heapq.heappush(ranges, (under(a, middle), a, middle))
+        heapq.heappush(ranges, (under(middle, b), middle, b))
 
 
 def carrying(need, low, high, by):
@@ -344,15 +367,14 @@ def main():
         pull[b + 1] += part * (up - down)
         sum_ -= limit * (up + down)
     for i, s in enumerate(sections):
-        def value(z):
-            c, f = s.areas(z)
-            return share[i] * ((price["cut"] - earth[i] * price["yields"]) * c + (price["fill"] + earth[i]) * f) + pull[i] * z
-
+        of_cut, of_fill = price["cut"] - earth[i] * price["yields"], price["fill"] + earth[i]
         if i in (0, n - 1):
-            sum_ += value(heights[i])
+            c, f = areas[i]
+            sum_ += share[i] * (of_cut * c + of_fill * f) + pull[i] * heights[i]
         else:
-            sum_ += least(value, s.middle - 100, s.middle + 100)
-    check(abs(sum_ / proof["bound"] - 1) < 0.004, "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
+            sum_ += least(s, of_cut, of_fill, pull[i], share[i], s.middle - 100, s.middle + 100)
+    # On real ground, areas are a little more than in the tables of the program, which leave out all jumps. So this bound may be higher.
+    check(-0.002 < sum_ / proof["bound"] - 1 < 0.05, "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
     check(sum_ <= cost, "this road is not cheaper than the bound", f"it costs {100 * (cost / sum_ - 1):.2f} % more")
     print(f"\n{'Everything is as it was said to be.' if not check.failed else f'{check.failed} things are not as they should be.'}")
     return 1 if check.failed else 0

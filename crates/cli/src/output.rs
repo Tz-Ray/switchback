@@ -1,7 +1,7 @@
 //! Says what came out, and writes it down.
 
 use crate::site::Site;
-use crate::{Built, road_of_today};
+use crate::{Built, areas, road_of_today};
 use road::check::Finished;
 use road::corridor::sections;
 use road::landxml::{self, About};
@@ -39,10 +39,11 @@ pub fn report(site: &Site, task: &Task, best: &Built, today: &[Point], out: Opti
     let limits = vec![task.limits(); sections.len()];
     let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
     let heights = road.grades.heights(sections.len());
+    let areas = areas(task, &layout.poses, &heights);
     let share = |i: usize| if i == 0 || i + 1 == sections.len() { 0.5 * layout.step } else { layout.step };
     let volume = |of: &dyn Fn(usize) -> f64| (0..sections.len()).map(|i| share(i) * of(i)).sum::<f64>();
-    let (cut, fill) = (volume(&|i| sections[i].cut(heights[i]).value), volume(&|i| sections[i].fill(heights[i]).value));
-    let moves = problem.moves(&problem.need(&heights));
+    let (cut, fill) = (volume(&|i| areas[i].0), volume(&|i| areas[i].1));
+    let moves = problem.moves(&problem.need(&areas));
     let brought: f64 = moves.outside.iter().map(|o| o.max(0.0)).sum();
     let taken: f64 = moves.outside.iter().map(|o| (-o).max(0.0)).sum();
     let carried = layout.step * moves.onward.iter().map(|o| o.abs()).sum::<f64>();

@@ -366,15 +366,19 @@ impl Problem<'_> {
 
     /// What a profile costs: digging, filling, and carrying as cheaply as possible.
     pub fn cost(&self, heights: &[f64]) -> f64 {
+        self.cost_of(&self.areas(heights))
+    }
+
+    /// Cut and fill at each station, as the tables have them
+    pub fn areas(&self, heights: &[f64]) -> Vec<(f64, f64)> {
+        self.sections.iter().zip(heights).map(|(section, z)| (section.cut(*z).value, section.fill(*z).value)).collect()
+    }
+
+    /// What it costs to dig and to fill these areas, and to carry the earth as cheaply as possible
+    pub fn cost_of(&self, areas: &[(f64, f64)]) -> f64 {
         let p = &self.prices;
-        let mut cost = 0.0;
-        let mut need = Vec::with_capacity(heights.len());
-        for (i, (section, z)) in self.sections.iter().zip(heights).enumerate() {
-            let (cut, fill) = (self.share(i) * section.cut(*z).value, self.share(i) * section.fill(*z).value);
-            cost += p.cut * cut + p.fill * fill;
-            need.push(fill - p.yields * cut);
-        }
-        cost + self.carrying(&need)
+        let moved: f64 = areas.iter().enumerate().map(|(i, (cut, fill))| self.share(i) * (p.cut * cut + p.fill * fill)).sum();
+        moved + self.carrying(&self.need(areas))
     }
 
     /// The least cost of bringing earth to where it is needed and taking away what is left over
@@ -392,9 +396,8 @@ impl Problem<'_> {
     }
 
     /// What each station needs, below 0 if it has too much, in cubic metres
-    pub fn need(&self, heights: &[f64]) -> Vec<f64> {
-        let of = |(i, z): (usize, &f64)| self.share(i) * (self.sections[i].fill(*z).value - self.prices.yields * self.sections[i].cut(*z).value);
-        heights.iter().enumerate().map(of).collect()
+    pub fn need(&self, areas: &[(f64, f64)]) -> Vec<f64> {
+        areas.iter().enumerate().map(|(i, (cut, fill))| self.share(i) * (fill - self.prices.yields * cut)).collect()
     }
 
     /// Where the earth goes, for the least cost of carrying it.

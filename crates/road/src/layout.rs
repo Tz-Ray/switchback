@@ -2,8 +2,10 @@
 
 use crate::corridor::{Cross, cross, sections, stations};
 use crate::design::Design;
+use crate::interior::dot;
 use crate::plan::{Curve, Misfit, Plan, Point, Pose, point};
 use crate::profile::{Limits, Pair, Prices, Problem, Profile};
+use crate::quadratic::{Limit, least};
 use crate::search::fit;
 use crate::section::Section;
 use crate::terrain::Terrain;
@@ -41,26 +43,12 @@ pub struct Layout {
     pub pairs: Vec<Pair>,
     /// Paving and earthworks
     pub cost: f64,
-    /// What is added where there is hardly anything left between two spirals. Not money, but a way to push them apart
-    pub squeezing: f64,
 }
-
-/// What it costs to break rules that must hold in the end. As long as a road is still being improved, prices are better than walls: it does
-/// not get stuck at them.
-#[derive(Clone, Copy, Debug)]
-pub struct Strictness {
-    /// For each metre of height by which a grade or a curve in the profile is exceeded, or a leg is too high above another
-    pub fine: f64,
-    /// For straight lines and arcs that come close to vanishing between their spirals
-    pub squeeze: f64,
-}
-
-pub const STRICT: Strictness = Strictness { fine: f64::INFINITY, squeeze: 0.0 };
 
 impl Layout {
     /// What is to become small
     pub fn total(&self) -> f64 {
-        self.cost + self.squeezing + self.profile.fine
+        self.cost + self.profile.fine
     }
 }
 
@@ -73,23 +61,24 @@ impl Task<'_> {
         Problem { step, sections, limits, prices: self.prices, start: self.terrain.height(self.from), end: self.terrain.height(self.to), pairs }
     }
 
-    /// The best profile along these curves and what it costs. `spacing`: about how far stations are apart
-    pub fn lay(&self, curves: &[Curve], spacing: f64, tolerance: f64, strictness: Strictness) -> Result<Layout, Trouble> {
+    /// The best profile along these curves and what it costs. `spacing`: about how far stations are apart. `fine`: what it costs to break rules
+    /// that must hold in the end, for each metre of height by which a grade or a curve in the profile is exceeded, or a leg is too high above
+    /// another. As long as a road is still being improved, prices are better than walls: it does not get stuck at them.
+    pub fn lay(&self, curves: &[Curve], spacing: f64, tolerance: f64, fine: f64) -> Result<Layout, Trouble> {
         let plan = Plan::new(self.from, curves, self.to).map_err(Trouble::Plan)?;
         let count = ((plan.length() / spacing).ceil() as usize).max(4) + 1;
-        self.lay_along(curves, plan, count, tolerance, strictness)
+        self.lay_along(curves, plan, count, tolerance, fine)
     }
 
-    fn lay_along(&self, curves: &[Curve], plan: Plan, count: usize, tolerance: f64, strictness: Strictness) -> Result<Layout, Trouble> {
+    fn lay_along(&self, curves: &[Curve], plan: Plan, count: usize, tolerance: f64, fine: f64) -> Result<Layout, Trouble> {
         let step = plan.length() / (count - 1) as f64;
         let poses = stations(&plan, count, &self.design);
         if poses.iter().any(|p| !self.terrain.contains(p.at)) {
             return Err(Trouble::Outside);
         }
         let pairs = self.pairs(&poses, step);
-        let profile = self.profile(&poses, step, &pairs, tolerance, strictness.fine).ok_or(Trouble::Steep)?;
-        let squeezing = squeezing(&plan, strictness);
-        Ok(Layout { curves: curves.to_vec(), cost: self.paving * plan.length() + profile.cost, plan, poses, step, pairs, profile, squeezing })
+        let profile = self.profile(&poses, step, &pairs, tolerance, fine).ok_or(Trouble::Steep)?;
+        Ok(Layout { curves: curves.to_vec(), cost: self.paving * plan.length() + profile.cost, plan, poses, step, pairs, profile })
     }
 
     /// The best profile for a line that is given by places `step` apart
@@ -178,7 +167,7 @@ impl<'a> Nearly<'a> {
         Nearly { task, layout, earthworks }
     }
 
-    /// The same total as in `lay` but for the squeezing and for what does not depend on the curves, for curves of which only one, `which`, is slightly different
+    /// The same total as in `lay` but for what does not depend on the curves, for curves of which only one, `which`, is slightly different
     fn total(&self, curves: &[Curve], which: usize) -> Option<f64> {
         let (task, layout) = (self.task, self.layout);
         let plan = Plan::new(task.from, curves, task.to).ok()?;
@@ -221,132 +210,156 @@ impl<'a> Nearly<'a> {
     }
 }
 
-/// Rises without limit where a straight line or an arc vanishes, and is 0 where it has 20 metres or more.
-fn squeezing(plan: &Plan, strictness: Strictness) -> f64 {
-    let one = |room: f64| if room < 20.0 { (1.0 - room / 20.0).powi(2) / (room / 20.0).max(1e-9) } else { 0.0 };
-    if strictness.squeeze > 0.0 { strictness.squeeze * plan.room.iter().map(|r| one(*r)).sum::<f64>() } else { 0.0 }
-}
-
-/// Moves the curves of a road so that it becomes cheaper, one step after the other (a quasi-Newton method, BFGS).
+/// Moves the curves of a road so that it becomes cheaper, one step after the other. Each step is the best one for a simple picture of the
+/// costs around the road as it is (sequential quadratic programming), within a distance over which that picture has proved to be right.
 pub struct Refiner<'a> {
     pub task: &'a Task<'a>,
     pub best: Layout,
     spacing: f64,
-    strictness: Strictness,
+    fine: f64,
+    /// The centre and the radius of each curve
     unknowns: Vec<f64>,
     slope: Vec<f64>,
-    /// An estimate of the inverse of the matrix of second derivatives
-    inverse: Vec<Vec<f64>>,
+    /// An estimate of the matrix of second derivatives (BFGS)
+    bend: Vec<Vec<f64>>,
+    /// So far each unknown may move in a step, in metres
+    trust: f64,
 }
 
 const TOLERANCE: f64 = 1e-6;
-/// The unknown that stands for a radius is the root of what it has above the least, so nothing has to be forbidden.
-const LOOSE: f64 = 5.0;
+/// The least that is left of each straight line and each arc, in metres
+const ROOM: f64 = 1.0;
 
 impl<'a> Refiner<'a> {
-    pub fn new(task: &'a Task<'a>, curves: &[Curve], spacing: f64, strictness: Strictness) -> Result<Refiner<'a>, Trouble> {
-        let best = task.lay(curves, spacing, TOLERANCE, strictness)?;
-        let least = task.design.radius;
-        let unknowns: Vec<f64> =
-            curves.iter().flat_map(|c| [c.centre.x, c.centre.y, (LOOSE * (c.radius - least).max(0.0)).sqrt().max(1.0)]).collect();
-        let mut refiner = Refiner { task, best, spacing, strictness, unknowns, slope: Vec::new(), inverse: Vec::new() };
-        refiner.best = task.lay(&refiner.curves(&refiner.unknowns), spacing, TOLERANCE, strictness)?;
+    pub fn new(task: &'a Task<'a>, curves: &[Curve], spacing: f64, fine: f64) -> Result<Refiner<'a>, Trouble> {
+        let best = task.lay(curves, spacing, TOLERANCE, fine)?;
+        let unknowns = curves.iter().flat_map(|c| [c.centre.x, c.centre.y, c.radius]).collect();
+        let mut refiner = Refiner { task, best, spacing, fine, unknowns, slope: Vec::new(), bend: Vec::new(), trust: 10.0 };
         refiner.restart();
         Ok(refiner)
     }
 
-    /// Goes on from here with other prices for broken rules.
-    pub fn stricter(&mut self, strictness: Strictness) {
-        if let Ok(best) = self.task.lay(&self.best.curves, self.spacing, TOLERANCE, strictness) {
-            (self.best, self.strictness) = (best, strictness);
+    /// Goes on from here with another fine for broken rules.
+    pub fn stricter(&mut self, fine: f64) {
+        if let Ok(best) = self.task.lay(&self.best.curves, self.spacing, TOLERANCE, fine) {
+            (self.best, self.fine) = (best, fine);
             self.restart();
         }
     }
 
     fn restart(&mut self) {
         self.slope = self.slopes();
-        let steep = self.slope.iter().map(|s| s * s).sum::<f64>().sqrt().max(1e-9);
-        // The first step moves everything together by about 5 metres.
+        let steep = self.slope.iter().map(|s| s * s).sum::<f64>().sqrt().max(1e-3);
         let n = self.unknowns.len();
-        self.inverse = (0..n).map(|i| (0..n).map(|j| if i == j { 5.0 / steep } else { 0.0 }).collect()).collect();
+        self.bend = (0..n).map(|i| (0..n).map(|j| if i == j { steep / 20.0 } else { 0.0 }).collect()).collect();
+        self.trust = 10.0;
     }
 
     fn curves(&self, unknowns: &[f64]) -> Vec<Curve> {
-        let with = |(c, u): (&Curve, &[f64])| Curve { centre: point(u[0], u[1]), radius: self.task.design.radius + u[2] * u[2] / LOOSE, ..*c };
+        let with = |(c, u): (&Curve, &[f64])| Curve { centre: point(u[0], u[1]), radius: u[2].max(self.task.design.radius), ..*c };
         self.best.curves.iter().zip(unknowns.chunks(3)).map(with).collect()
     }
 
+    fn moved(&self, i: usize, by: f64) -> Vec<Curve> {
+        let mut unknowns = self.unknowns.clone();
+        unknowns[i] += by;
+        self.curves(&unknowns)
+    }
+
     fn slopes(&self) -> Vec<f64> {
-        let moved = |i: usize, by: f64| {
-            let mut unknowns = self.unknowns.clone();
-            unknowns[i] += by;
-            self.curves(&unknowns)
-        };
-        // Squeezing rises steeply, but only the plan is needed for it, so a tiny step is no problem.
-        let squeezed = |i: usize, by: f64| {
-            let plan = Plan::new(self.task.from, &moved(i, by), self.task.to);
-            plan.map_or(self.best.squeezing, |plan| squeezing(&plan, self.strictness))
-        };
         let quick = Nearly::new(self.task, &self.best);
-        let nearly = |i: usize, by: f64| quick.total(&moved(i, by), i / 3);
+        let nearly = |i: usize, by: f64| quick.total(&self.moved(i, by), i / 3);
         let here = quick.total(&self.best.curves, 0).unwrap_or(self.best.total());
-        let (small, tiny) = (0.05, 1e-5);
+        let small = 0.05;
         (0..self.unknowns.len())
-            .map(|i| {
-                let slope = match nearly(i, small) {
-                    Some(there) => (there - here) / small,
-                    None => nearly(i, -small).map_or(0.0, |there| (here - there) / small),
-                };
-                slope + (squeezed(i, tiny) - squeezed(i, -tiny)) / (2.0 * tiny)
+            .map(|i| match nearly(i, small) {
+                Some(there) => (there - here) / small,
+                None => nearly(i, -small).map_or(0.0, |there| (here - there) / small),
             })
             .collect()
+    }
+
+    /// What no step may break: there is room for all spirals, no radius is too small, and nothing goes too far. `back`: where the last steps have
+    /// taken a little too much room, this one gives it back.
+    fn limits(&self, back: bool) -> Vec<Limit> {
+        let n = self.unknowns.len();
+        let room = &self.best.plan.room;
+        let mut limits: Vec<Limit> =
+            room.iter().map(|r| Limit { terms: Vec::new(), limit: if back { r - ROOM } else { (r - ROOM).max(0.0) } }).collect();
+        for i in 0..n {
+            let tiny = 1e-4;
+            let Some((plan, by)) =
+                [tiny, -tiny].into_iter().find_map(|by| Some((Plan::new(self.task.from, &self.moved(i, by), self.task.to).ok()?, by)))
+            else {
+                continue;
+            };
+            for (limit, (new, old)) in limits.iter_mut().zip(plan.room.iter().zip(room)) {
+                let factor = (old - new) / by;
+                if factor.abs() > 1e-6 {
+                    limit.terms.push((i, factor));
+                }
+            }
+        }
+        for i in 0..n {
+            let less = if i % 3 == 2 { (self.unknowns[i] - self.task.design.radius).clamp(0.0, self.trust) } else { self.trust };
+            limits.push(Limit { terms: vec![(i, -1.0)], limit: less });
+            limits.push(Limit { terms: vec![(i, 1.0)], limit: self.trust });
+        }
+        limits
     }
 
     /// One step. `false`: it does not get any cheaper.
     pub fn step(&mut self) -> bool {
         self.try_step() || {
-            self.restart(); // perhaps only the estimate was bad
+            self.restart(); // perhaps only the picture was bad
             self.try_step()
         }
     }
 
     fn try_step(&mut self) -> bool {
-        let n = self.unknowns.len();
-        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-        let mut way: Vec<f64> = self.inverse.iter().map(|row| -dot(row, &self.slope)).collect();
-        let far = way.iter().fold(0.0_f64, |m, w| m.max(w.abs()));
-        if far > 40.0 {
-            way.iter_mut().for_each(|w| *w *= 40.0 / far);
-        }
-        let falls = dot(&way, &self.slope);
-        if falls >= 0.0 {
-            return false;
-        }
-        let mut length = 1.0;
-        for _ in 0..12 {
-            let unknowns: Vec<f64> = self.unknowns.iter().zip(&way).map(|(u, w)| u + length * w).collect();
-            if let Ok(layout) = self.task.lay(&self.curves(&unknowns), self.spacing, TOLERANCE, self.strictness)
-                && layout.total() < self.best.total() + 1e-4 * length * falls
-            {
-                let gained = self.best.total() - layout.total();
-                let moved: Vec<f64> = way.iter().map(|w| length * w).collect();
-                (self.best, self.unknowns) = (layout, unknowns);
-                let slope = self.slopes();
-                let change: Vec<f64> = slope.iter().zip(&self.slope).map(|(a, b)| a - b).collect();
-                self.slope = slope;
-                let along = dot(&moved, &change);
-                if along > 1e-9 {
-                    let turned: Vec<f64> = self.inverse.iter().map(|row| dot(row, &change)).collect();
-                    let factor = (along + dot(&change, &turned)) / (along * along);
-                    for i in 0..n {
-                        for j in 0..n {
-                            self.inverse[i][j] += factor * moved[i] * moved[j] - (turned[i] * moved[j] + moved[i] * turned[j]) / along;
-                        }
-                    }
-                }
-                return gained > 1e-6 * self.best.total();
+        while self.trust > 0.02 {
+            let way = [true, false].into_iter().find_map(|back| least(&self.bend, &self.slope, &self.limits(back)));
+            let Some((way, _)) = way else { return false };
+            let turned: Vec<f64> = self.bend.iter().map(|row| dot(row, &way)).collect();
+            let curved = dot(&way, &turned);
+            let hoped = -dot(&way, &self.slope) - 0.5 * curved;
+            if hoped < 1e-7 * self.best.total() {
+                return false;
             }
-            length *= 0.4;
+            let unknowns: Vec<f64> = self.unknowns.iter().zip(&way).map(|(u, w)| u + w).collect();
+            let far = way.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
+            let curves = self.curves(&unknowns);
+            let room = Plan::new(self.task.from, &curves, self.task.to).map_or(0.0, |p| p.room.iter().copied().fold(ROOM, f64::min));
+            let layout = if room < 0.6 * ROOM { Err(Trouble::Steep) } else { self.task.lay(&curves, self.spacing, TOLERANCE, self.fine) };
+            let Ok(layout) = layout else {
+                self.trust = 0.3 * far;
+                continue;
+            };
+            let gained = self.best.total() - layout.total();
+            if gained < 0.05 * hoped {
+                self.trust = 0.3 * far;
+                continue;
+            }
+            if gained > 0.6 * hoped && far > 0.9 * self.trust {
+                self.trust = (2.0 * self.trust).min(40.0);
+            } else if gained < 0.2 * hoped {
+                self.trust = 0.6 * far;
+            }
+            (self.best, self.unknowns) = (layout, unknowns);
+            let slope = self.slopes();
+            // If costs bend downwards along the way, only a part of that is believed, so the picture keeps its lowest point (Powell).
+            let change: Vec<f64> = slope.iter().zip(&self.slope).map(|(a, b)| a - b).collect();
+            self.slope = slope;
+            let along = dot(&way, &change);
+            let part = if along < 0.2 * curved { 0.8 * curved / (curved - along) } else { 1.0 };
+            let change: Vec<f64> = change.iter().zip(&turned).map(|(c, t)| part * c + (1.0 - part) * t).collect();
+            let along = dot(&way, &change);
+            for (i, row) in self.bend.iter_mut().enumerate() {
+                for (j, value) in row.iter_mut().enumerate() {
+                    *value += change[i] * change[j] / along - turned[i] * turned[j] / curved;
+                }
+            }
+            return gained > 1e-6 * self.best.total();
         }
         false
     }
@@ -356,7 +369,7 @@ impl<'a> Refiner<'a> {
         let without = |i: usize| {
             let mut curves = self.best.curves.clone();
             curves.remove(i);
-            Refiner::new(self.task, &fit(self.task, curves)?, self.spacing, self.strictness).ok()
+            Refiner::new(self.task, &fit(self.task, curves)?, self.spacing, self.fine).ok()
         };
         let mut others: Vec<Refiner> = (0..self.best.curves.len()).filter_map(without).collect();
         others.sort_by(|a, b| a.best.total().total_cmp(&b.best.total()));
@@ -402,8 +415,7 @@ mod tests {
         let slope = Terrain::new(point(0.0, 0.0), 10.0, 201, 201, |p| 100.0 + 0.6 * p.y + 3.0 * (p.x * 0.02).sin());
         let task = Task { from: point(200.0, 600.0), to: point(200.0, 680.0), ..task(&slope) };
         let curves = [Curve { centre: point(900.0, 645.0), radius: 45.0, left: true, spiral: 41.0 }];
-        let strictness = Strictness { fine: 1e5, squeeze: 0.0 };
-        let here = task.lay(&curves, 15.0, 1e-9, strictness).unwrap();
+        let here = task.lay(&curves, 15.0, 1e-9, 1e5).unwrap();
         let paid = here.profile.certificate.pairs.iter().filter(|p| p.0.max(p.1) > 10.0).count();
         assert!(here.pairs.len() > 20 && paid > 5, "{} {paid}", here.pairs.len());
         let nearly = Nearly::new(&task, &here);
@@ -415,12 +427,35 @@ mod tests {
             };
             let real = |by: f64| {
                 let plan = Plan::new(task.from, &moved(by), task.to).unwrap();
-                task.lay_along(&moved(by), plan, here.poses.len(), 1e-9, strictness).unwrap().total()
+                task.lay_along(&moved(by), plan, here.poses.len(), 1e-9, 1e5).unwrap().total()
             };
             let slope = |f: &dyn Fn(f64) -> f64| (f(0.05) - f(-0.05)) / 0.1;
             let (exact, quick) = (slope(&real), slope(&|by| nearly.total(&moved(by), 0).unwrap()));
             println!("{what}: {exact:.0} {quick:.0}");
             assert!((exact - quick).abs() < 250.0 + 0.1 * exact.abs(), "{what}: {exact} {quick}");
+        }
+    }
+
+    #[test]
+    fn refining_saves_money_and_leaves_room() {
+        let hills = hills();
+        let task = task(&hills);
+        let mut r = Refiner::new(&task, &curves(), 20.0, 1e6).unwrap();
+        let before = r.best.total();
+        let mut steps = 0;
+        while steps < 60 && r.step() {
+            steps += 1;
+            assert!(r.best.plan.room.iter().all(|room| *room > 0.5) && r.best.curves.iter().all(|c| c.radius >= task.design.radius));
+        }
+        println!("{before:.0} to {:.0} in {steps} steps", r.best.total());
+        assert!(r.best.total() < 0.8 * before);
+        // No curve can be moved a little by itself to save more than a thousandth.
+        for i in 0..r.unknowns.len() {
+            for by in [-1.0, 1.0] {
+                if let Ok(other) = task.lay(&r.moved(i, by), 20.0, TOLERANCE, 1e6) {
+                    assert!(other.total() > 0.999 * r.best.total(), "{i} {by}: {} {}", other.total(), r.best.total());
+                }
+            }
         }
     }
 
@@ -431,8 +466,7 @@ mod tests {
         for (fine, grade) in [(f64::INFINITY, 0.1), (1e5, 0.04)] {
             let mut task = task(&hills);
             task.design.grade = grade;
-            let strictness = Strictness { fine, squeeze: 1e4 };
-            let here = task.lay(&curves(), 15.0, 1e-9, strictness).unwrap();
+            let here = task.lay(&curves(), 15.0, 1e-9, fine).unwrap();
             assert_eq!(here.profile.over > 1.0, fine.is_finite());
             let nearly = Nearly::new(&task, &here);
             for i in 0..3 {
@@ -447,8 +481,8 @@ mod tests {
                         c
                     };
                     let plan = |by: f64| Plan::new(task.from, &moved(by), task.to).unwrap();
-                    let real = |by: f64| task.lay_along(&moved(by), plan(by), here.poses.len(), 1e-9, strictness).unwrap().total();
-                    let quick = |by: f64| nearly.total(&moved(by), i).unwrap() + squeezing(&plan(by), strictness);
+                    let real = |by: f64| task.lay_along(&moved(by), plan(by), here.poses.len(), 1e-9, fine).unwrap().total();
+                    let quick = |by: f64| nearly.total(&moved(by), i).unwrap();
                     let slope = |f: &dyn Fn(f64) -> f64| (f(0.1) - f(-0.1)) / 0.2;
                     let (exact, quick) = (slope(&real), slope(&quick));
                     assert!((exact - quick).abs() < 250.0 + 0.1 * exact.abs(), "curve {i}, {what}: {exact} {quick}");
