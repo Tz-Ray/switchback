@@ -8,7 +8,7 @@ pub use report::{Report, report};
 pub use site::Site;
 
 use road::check::{Finding, Finished, Road};
-use road::corridor::{cross, sections};
+use road::corridor::{Ends, cross, sections};
 use road::design::Design;
 use road::grades::{Rules, build};
 use road::layout::{Layout, Refiner, Task};
@@ -63,12 +63,12 @@ impl Built {
 
 /// `None`: there are no rules for this speed.
 pub fn task<'a>(site: &Site, terrain: &'a Terrain, from: Point, to: Point, speed: u32) -> Option<Task<'a>> {
-    Some(Task { terrain, design: Design::new(speed, site.icy)?, prices: PRICES, paving: PAVING, from, to })
+    Some(Task { terrain, design: Design::new(speed, site.icy)?, prices: PRICES, paving: PAVING, ends: Ends::Exactly, from, to })
 }
 
-/// While the line is moved, grades and curves keep a little in reserve for the profile that can be built.
+/// While the line is moved, grades and curves keep a little in reserve for the profile that can be built, and nothing jumps.
 fn careful<'a>(task: &Task<'a>) -> Task<'a> {
-    Task { design: task.design.gentler(0.97), ..*task }
+    Task { design: task.design.gentler(0.97), ends: Ends::Gradually, ..*task }
 }
 
 /// Looks for some lines, each time somewhere else, and says what they would cost.
@@ -118,7 +118,7 @@ pub fn finish(task: &Task, curves: &[Curve], tell: &dyn Fn(News)) -> Option<Buil
         return None;
     };
     let d = &task.design;
-    let sections = sections(task.terrain, d, &layout.poses);
+    let sections = sections(task.terrain, d, &layout.poses, task.ends);
     let limits = task.limits(&layout.poses, &sections);
     let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
     let rules = Rules { grade: d.grade, crest: d.crest, sag: d.sag, shortest: d.shortest, worth: 6.0 * task.paving };
@@ -153,7 +153,7 @@ impl Today {
         let (poses, step) = along(line, FINE, task.design.watched());
         let pairs = task.pairs(&poses, step);
         let profile = task.profile(&poses, step, &pairs, 1e-5, 1500.0 * task.paving)?;
-        let sections = sections(task.terrain, &task.design, &poses);
+        let sections = sections(task.terrain, &task.design, &poses, task.ends);
         let limits = task.limits(&poses, &sections);
         let earthworks = task.problem(step, &sections, &limits, &pairs).cost_of(&areas(task, &poses, &profile.heights));
         Some(Today { poses, step, profile, earthworks })

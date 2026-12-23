@@ -1,6 +1,6 @@
 //! A road between two places: what it costs, and how to make it cheaper by moving its curves.
 
-use crate::corridor::{Cross, cross, sections, stations, within};
+use crate::corridor::{Ends, section, sections, stations};
 use crate::design::Design;
 use crate::interior::dot;
 use crate::plan::{Curve, Misfit, Plan, Point, Pose, point};
@@ -19,6 +19,8 @@ pub struct Task<'a> {
     pub prices: Prices,
     /// What a metre of road costs without its earthworks
     pub paving: f64,
+    /// Exactly for a finished road, gradually while it still moves
+    pub ends: Ends,
     pub from: Point,
     pub to: Point,
 }
@@ -94,7 +96,7 @@ impl Task<'_> {
 
     /// The best profile for a line that is given by places `step` apart
     pub fn profile(&self, poses: &[Pose], step: f64, pairs: &[Pair], tolerance: f64, fine: f64) -> Option<Profile> {
-        let sections = sections(self.terrain, &self.design, poses);
+        let sections = sections(self.terrain, &self.design, poses, self.ends);
         let limits = self.limits(poses, &sections);
         self.problem(step, &sections, &limits, pairs).solve_with(tolerance, fine)
     }
@@ -144,10 +146,12 @@ impl Task<'_> {
         Pair { a, b, part, limit: (away - self.width()) / self.design.shape.fill }
     }
 
-    /// What the earthworks at one place cost for a metre of road, at the prices of a certificate
-    fn earthworks(&self, pose: &Pose, z: f64, earth: f64) -> f64 {
-        let Cross { areas: (cut, fill), .. } = cross(self.terrain, &self.design, pose, z);
-        (self.prices.cut - earth * self.prices.yields) * cut + (self.prices.fill + earth) * fill
+    /// What the earthworks at one place cost for a metre of road, at given prices, and between which heights slopes reach the ground. It has to be
+    /// the same function of the height that the profile was made for: on steep ground large sums nearly cancel.
+    fn earthworks(&self, pose: &Pose, z: f64, earth: f64) -> (f64, (f64, f64)) {
+        let section = section(self.terrain, &self.design, pose, self.ends);
+        let (cut, fill) = (section.cut(z).value, section.fill(z).value);
+        ((self.prices.cut - earth * self.prices.yields) * cut + (self.prices.fill + earth) * fill, section.within)
     }
 }
 
@@ -161,8 +165,12 @@ impl Task<'_> {
 struct Nearly<'a> {
     task: &'a Task<'a>,
     layout: &'a Layout,
-    /// For each station: the cost of a metre there, and how it changes if the station moves a metre forward
-    earthworks: Vec<(f64, f64)>,
+    /// For each station: what a metre costs there and which heights are possible, and how that changes if the station moves a metre forward
+    earthworks: Vec<([f64; 3], [f64; 3])>,
+}
+
+fn three((cost, (low, high)): (f64, (f64, f64))) -> [f64; 3] {
+    [cost, low, high]
 }
 
 impl<'a> Nearly<'a> {
@@ -172,7 +180,8 @@ impl<'a> Nearly<'a> {
             .map(|i| {
                 let (z, earth, by) = (layout.profile.heights[i], certificate.earth[i], 0.25);
                 let at = |by: f64| task.earthworks(&layout.plan.watched(i as f64 * layout.step + by, task.design.watched()), z, earth);
-                (task.earthworks(&layout.poses[i], z, earth), (at(by) - at(-by)) / (2.0 * by))
+                let (before, after) = (three(at(-by)), three(at(by)));
+                (three(task.earthworks(&layout.poses[i], z, earth)), std::array::from_fn(|k| (after[k] - before[k]) / (2.0 * by)))
             })
             .collect();
         Nearly { task, layout, earthworks }
@@ -189,18 +198,23 @@ impl<'a> Nearly<'a> {
         let (prices, certificate) = (&task.prices, &layout.profile.certificate);
         let mut poses = Vec::with_capacity(count);
         let mut sum = task.paving * plan.length();
+        // Where the slopes only just reach the ground, the heights that are possible count, too.
+        let price = |i: usize, share: f64, [cost, low, high]: [f64; 3]| {
+            let of = |price: f64, limit: f64| if price > 1e-3 { price * limit } else { 0.0 };
+            share * cost + of(certificate.lowest[i], low) - of(certificate.highest[i], high)
+        };
         for (i, (old, z)) in layout.poses.iter().zip(&layout.profile.heights).enumerate() {
             let station = i as f64 * step;
             let share = if i == 0 || i == count - 1 { 0.5 * step } else { step };
             if station >= first && station <= last {
                 let pose = plan.watched(station, task.design.watched());
-                sum += share * task.earthworks(&pose, *z, certificate.earth[i]);
+                sum += price(i, share, three(task.earthworks(&pose, *z, certificate.earth[i])));
                 poses.push(pose);
             } else {
                 let longer = if station > last { plan.length() - layout.plan.length() } else { 0.0 };
                 let slides = station - longer - i as f64 * layout.step;
-                let (cost, slope) = self.earthworks[i];
-                sum += share * (cost + slope * slides);
+                let (here, slope) = &self.earthworks[i];
+                sum += price(i, share, std::array::from_fn(|k| here[k] + slope[k] * slides));
                 poses.push(Pose { at: old.at + Point::direction(old.angle) * slides, ..*old });
             }
         }
@@ -210,11 +224,6 @@ impl<'a> Nearly<'a> {
         sum -= step * ((total(&certificate.rise) + total(&certificate.fall)) * limits.grade);
         sum -= step * step * (total(&certificate.crest) * limits.crest + total(&certificate.sag) * limits.sag);
         sum += step * prices.haul * total(&certificate.carried);
-        // Where the slopes only just reach the ground, that changes with the place.
-        for (i, (low, high)) in certificate.lowest.iter().zip(&certificate.highest).enumerate().filter(|(_, (l, h))| l.max(**h) > 1.0) {
-            let within = within(task.terrain, &task.design, &poses[i]);
-            sum += low * within.0 - high * within.1;
-        }
         // The place next to a station may slide along the other leg, but not further than to the next piece of it.
         let heights = &layout.profile.heights;
         for (old, (up, down)) in layout.pairs.iter().zip(&certificate.pairs) {
@@ -286,13 +295,15 @@ impl<'a> Refiner<'a> {
         let quick = Nearly::new(self.task, &self.best);
         let nearly = |i: usize, by: f64| quick.total(&self.moved(i, by), i / 3);
         let here = quick.total(&self.best.curves, 0).unwrap_or(self.best.total());
-        let small = 0.05;
-        (0..self.unknowns.len())
-            .map(|i| match nearly(i, small) {
-                Some(there) => (there - here) / small,
-                None => nearly(i, -small).map_or(0.0, |there| (here - there) / small),
-            })
-            .collect()
+        // On real ground there are small jumps everywhere, so a tiny step would say nothing.
+        let small = 0.25;
+        let slope = |i: usize| match (nearly(i, -small), nearly(i, small)) {
+            (Some(a), Some(b)) => (b - a) / (2.0 * small),
+            (None, Some(b)) => (b - here) / small,
+            (Some(a), None) => (here - a) / small,
+            (None, None) => 0.0,
+        };
+        (0..self.unknowns.len()).map(slope).collect()
     }
 
     /// What no step may break: there is room for all spirals, no radius is too small, and nothing goes too far. `back`: where the last steps have
@@ -417,7 +428,7 @@ mod tests {
 
     fn task(terrain: &Terrain) -> Task<'_> {
         let design = Design::new(25, false).unwrap();
-        Task { terrain, design, prices: PRICES, paving: 800.0, from: point(200.0, 200.0), to: point(1800.0, 1700.0) }
+        Task { terrain, design, prices: PRICES, paving: 800.0, ends: Ends::Gradually, from: point(200.0, 200.0), to: point(1800.0, 1700.0) }
     }
 
     fn curves() -> Vec<Curve> {

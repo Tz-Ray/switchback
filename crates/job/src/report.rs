@@ -26,7 +26,7 @@ fn round(values: &[f64], digits: i32) -> Vec<f64> {
 
 pub fn report(site: &Site, task: &Task, built: &Built, today: Option<&Today>) -> Report {
     let (road, layout) = (&built.road, &built.layout);
-    let sections = sections(task.terrain, &task.design, &layout.poses);
+    let sections = sections(task.terrain, &task.design, &layout.poses, task.ends);
     let limits = task.limits(&layout.poses, &sections);
     let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
     let heights = road.grades.heights(sections.len());

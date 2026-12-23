@@ -494,6 +494,7 @@ pub fn half(task: &Task) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corridor::Ends;
     use crate::design::Design;
     use crate::plan::point;
     use crate::profile::Prices;
@@ -507,7 +508,8 @@ mod tests {
         for speed in [25, 30] {
             let prices = Prices { cut: 26.0, fill: 6.5, borrow: 26.0, waste: 10.5, haul: 0.004, yields: 0.92 };
             let design = Design::new(speed, false).unwrap();
-            let task = Task { terrain: &hill, design, prices, paving: 800.0, from: point(700.0, 250.0), to: point(800.0, 950.0) };
+            let task =
+                Task { terrain: &hill, design, prices, paving: 800.0, ends: Ends::Exactly, from: point(700.0, 250.0), to: point(800.0, 950.0) };
             let mut search = Search::new(&task);
             search.haste = 1.5;
             for round in 0..3 {

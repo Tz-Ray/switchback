@@ -9,6 +9,17 @@ use crate::terrain::Terrain;
 const REACH: usize = 60;
 const EARLIER: usize = 57;
 const SPACING: f64 = 1.0;
+/// Where a slope ends. On uneven ground it may just miss a bump, and then go on far down the hill. So if a road moves by a hand's breadth, its
+/// earthworks can jump.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ends {
+    /// Where it reaches the ground
+    Exactly,
+    /// It fades out while it goes the first metre into the ground. That needs a little more earth but changes evenly, which is needed to find out
+    /// where a road should move.
+    Gradually,
+}
+
 /// The heights in the table of a section, above and below the ground in the middle. Most roads stay close to it.
 const HEIGHTS: [f64; 11] = [0.0, 0.6, 1.3, 2.2, 3.5, 5.5, 8.5, 13.0, 21.0, 40.0, 100.0];
 
@@ -76,6 +87,7 @@ struct Half<'a> {
     side: Side,
     /// From here on, a slope that has reached the ground ends.
     begins: f64,
+    ends: Ends,
     needs: Vec<(f64, f64)>,
 }
 
@@ -92,7 +104,14 @@ impl Half<'_> {
 
     /// Between these heights both slopes reach the ground early enough.
     fn within(&mut self) -> (f64, f64) {
-        let mut within = (f64::INFINITY, f64::NEG_INFINITY);
+        // Where slopes begin, exactly, so that nothing jumps if a road gets a little wider
+        let (begins, edge) = (self.begins, self.side.edge);
+        let mut between = |offset: f64| {
+            let (i, part) = (offset.min(EARLIER as f64 - 1e-9) as usize, offset.min(EARLIER as f64 - 1e-9).fract());
+            let (a, b) = (self.needs(i), self.needs(i + 1));
+            (a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1))
+        };
+        let mut within = (between(begins).0, between(edge).1);
         for i in 0..=EARLIER {
             let (offset, needs) = (i as f64 * SPACING, self.needs(i));
             // A cut ends where the ground is no longer too high, and a fill where it is no longer too low.
@@ -122,30 +141,37 @@ impl Half<'_> {
         }
         let mut reach = self.side.edge;
         let mut last = self.needs(0);
-        let (mut cutting, mut filling) = (true, true);
+        // How much of the slopes is left
+        let (mut cutting, mut filling) = (1.0, 1.0);
+        let ends = self.ends;
+        let left = |deep: f64| if ends == Ends::Gradually { (1.0 - deep).clamp(0.0, 1.0) } else { f64::from(u8::from(deep < 0.0)) };
         for i in 1..=REACH {
             let next = self.needs(i);
             let offset = i as f64 * SPACING;
             let weight = (1.0 - self.curvature * (offset - 0.5 * SPACING)).max(0.0) * SPACING;
             let mut far: f64 = 0.0;
-            if cutting {
+            if cutting > 0.0 {
                 let (width, area) = above(last.0 - z, next.0 - z);
-                cross.widths.0 += weight * width;
-                cross.areas.0 += weight * area;
+                cross.widths.0 += cutting * weight * width;
+                cross.areas.0 += cutting * weight * area;
                 far = width;
-                cutting = next.0 > z || offset < self.begins;
+                if offset >= self.begins {
+                    cutting = left(z - next.0).min(cutting);
+                }
             }
-            if filling {
+            if filling > 0.0 {
                 let (width, area) = above(z - last.1, z - next.1);
-                cross.widths.1 += weight * width;
-                cross.areas.1 += weight * area;
+                cross.widths.1 += filling * weight * width;
+                cross.areas.1 += filling * weight * area;
                 far = far.max(width);
-                filling = next.1 < z || offset < self.side.edge;
+                if offset >= self.side.edge {
+                    filling = left(next.1 - z).min(filling);
+                }
             }
             if far > 0.0 {
                 reach = reach.max(offset - SPACING * (1.0 - far));
             }
-            if !cutting && !filling {
+            if cutting == 0.0 && filling == 0.0 {
                 break;
             }
             last = next;
@@ -161,7 +187,7 @@ struct Across<'a> {
 }
 
 impl Across<'_> {
-    fn new<'a>(terrain: &'a Terrain, design: &'a Design, pose: &Pose) -> Across<'a> {
+    fn new<'a>(terrain: &'a Terrain, design: &'a Design, pose: &Pose, ends: Ends) -> Across<'a> {
         let left = Point::direction(pose.angle).left();
         let [a, b] = Side::both(design, pose);
         let half = |sign: f64, side: Side| Half {
@@ -171,6 +197,7 @@ impl Across<'_> {
             out: left * sign,
             curvature: sign * pose.curvature,
             begins: side.begins(design),
+            ends,
             side,
             needs: Vec::with_capacity(REACH + 1),
         };
@@ -216,19 +243,19 @@ pub fn stations(plan: &Plan, count: usize, design: &Design) -> Vec<Pose> {
     (0..count).map(|i| plan.watched(plan.length() * i as f64 / (count - 1) as f64, design.watched())).collect()
 }
 
-/// What digging and filling takes at each station, for all heights
-pub fn sections(terrain: &Terrain, design: &Design, poses: &[Pose]) -> Vec<Section> {
-    poses.iter().map(|pose| Across::new(terrain, design, pose).section()).collect()
+/// What digging and filling takes at one station, for all heights
+pub fn section(terrain: &Terrain, design: &Design, pose: &Pose, ends: Ends) -> Section {
+    Across::new(terrain, design, pose, ends).section()
 }
 
-/// Between which heights the slopes of the road reach the ground early enough
-pub fn within(terrain: &Terrain, design: &Design, pose: &Pose) -> (f64, f64) {
-    Across::new(terrain, design, pose).within()
+/// What digging and filling takes at each station, for all heights
+pub fn sections(terrain: &Terrain, design: &Design, poses: &[Pose], ends: Ends) -> Vec<Section> {
+    poses.iter().map(|pose| section(terrain, design, pose, ends)).collect()
 }
 
 /// What the road does at one height, straight from the ground
 pub fn cross(terrain: &Terrain, design: &Design, pose: &Pose, z: f64) -> Cross {
-    Across::new(terrain, design, pose).cross(z)
+    Across::new(terrain, design, pose, Ends::Exactly).cross(z)
 }
 
 #[cfg(test)]
@@ -269,7 +296,7 @@ mod tests {
         let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 0.25 * p.y + 4.0 * (p.x * 0.03).sin() * (p.y * 0.05).cos());
         let design = design();
         let poses = straight();
-        let tables = sections(&hill, &design, &poses);
+        let tables = sections(&hill, &design, &poses, Ends::Exactly);
         for lift in [-12.0, -5.0, -1.0, 0.0, 0.5, 4.0, 9.0] {
             for (pose, table) in poses.iter().zip(&tables) {
                 let z = hill.height(pose.at) + lift;
@@ -281,13 +308,30 @@ mod tests {
     }
 
     #[test]
+    fn earthworks_change_evenly_if_slopes_end_gradually() {
+        // A hillside as steep as a fill, with bumps that a slope may just miss
+        let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 0.5 * p.y + 1.5 * (p.y * 0.13).sin() + 1.5 * (p.x * 0.11).cos());
+        let design = design();
+        let jump = |ends: Ends| {
+            let fill = |by: f64| {
+                let pose = Pose { at: point(260.0 + by, 500.0 + by), ..straight()[3] };
+                section(&hill, &design, &pose, ends).fill(hill.height(point(260.0, 500.0)) + 1.0).value
+            };
+            let all: Vec<f64> = (0..400).map(|i| fill(0.05 * f64::from(i))).collect();
+            all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max)
+        };
+        println!("jumps by {:.1} and by {:.1}", jump(Ends::Exactly), jump(Ends::Gradually));
+        assert!(jump(Ends::Gradually) < 0.4 * jump(Ends::Exactly));
+    }
+
+    #[test]
     fn slopes_reach_the_ground_only_between_some_heights() {
         // A hillside that is steeper than a fill can be, and flat ground
         for (steep, name) in [(0.6, "hill"), (0.0, "level")] {
             let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| steep * p.y + 2.0 * (p.y * 0.1).sin());
             let design = design();
             let pose = straight()[3];
-            let (low, high) = within(&hill, &design, &pose);
+            let (low, high) = section(&hill, &design, &pose, Ends::Exactly).within;
             let ground = hill.height(pose.at);
             assert!(low < high, "{name}: {low} {high}");
             assert!(if steep > 0.0 { high < ground + 1.0 } else { high > ground + 20.0 && low < ground - 40.0 }, "{name}: {low} {ground} {high}");
