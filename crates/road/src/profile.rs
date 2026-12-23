@@ -62,6 +62,16 @@ pub struct Limits {
     /// The most that the slope may change in a metre: down on a crest and up in a sag, both positive
     pub crest: f64,
     pub sag: f64,
+    /// Between which heights the road has to be; infinite where that does not matter
+    pub lowest: f64,
+    pub highest: f64,
+}
+
+impl Limits {
+    /// The rules for the height of one station: which way, and how far
+    pub fn heights(&self) -> impl Iterator<Item = (f64, f64)> {
+        [(1.0, self.highest), (-1.0, -self.lowest)].into_iter().filter(|(_, limit)| limit.is_finite())
+    }
 }
 
 pub struct Problem<'a> {
@@ -113,6 +123,9 @@ pub struct Certificate {
     pub sag: Vec<f64>,
     /// Prices of the limits for each pair, first for the second leg being higher
     pub pairs: Vec<(f64, f64)>,
+    /// For being as low and as high as possible at each station; nothing where there is no such limit
+    pub lowest: Vec<f64>,
+    pub highest: Vec<f64>,
     /// How many cubic metres are carried from each station to the next, in either direction. The proof does not need it.
     pub carried: Vec<f64>,
 }
@@ -481,6 +494,13 @@ impl Problem<'_> {
             pair.terms(up - down).iter().for_each(|(i, f)| tilt[*i] += f);
             sum -= (up + down) * pair.limit;
         }
+        for i in 1..n - 1 {
+            for (sign, limit) in self.limits[i].heights() {
+                let price = if sign > 0.0 { &certificate.highest } else { &certificate.lowest }[i].max(0.0);
+                tilt[i] += sign * price;
+                sum -= price * limit;
+            }
+        }
         for i in 0..n {
             let share = self.share(i);
             let (cut, fill) = (share * (p.cut - earth[i] * p.yields), share * (p.fill + earth[i]));
@@ -516,6 +536,9 @@ impl Problem<'_> {
             }
         }
         rules.extend(self.prices.rules(n, h, |i| 2 * i + 1));
+        for (i, l) in self.limits.iter().enumerate().take(n - 1).skip(1) {
+            rules.extend(l.heights().map(|(sign, limit)| Rule::new(&[(2 * i, sign)], limit).or_pay(fine)));
+        }
         rules
     }
 
@@ -585,6 +608,16 @@ impl Problem<'_> {
         let bends = 2 * (n - 1);
         let pairs = bends + 2 * (n - 2);
         let earth = pairs + 2 * self.pairs.len();
+        // At last those for single heights
+        let mut last = rules.len();
+        let (mut lowest, mut highest) = (vec![0.0; n], vec![0.0; n]);
+        for i in (1..n - 1).rev() {
+            for (sign, _) in self.limits[i].heights().collect::<Vec<_>>().into_iter().rev() {
+                last -= 1;
+                let prices = if sign > 0.0 { &mut highest } else { &mut lowest };
+                prices[i] = price(last);
+            }
+        }
         let around = |i: usize, which: usize| if i == 0 || i == n - 1 { 0.0 } else { price(bends + 2 * (i - 1) + which) };
         Certificate {
             earth: at.iter().skip(1).step_by(2).copied().collect(),
@@ -593,6 +626,8 @@ impl Problem<'_> {
             fall: (0..n - 1).map(|i| price(2 * i + 1)).collect(),
             crest: (0..n).map(|i| around(i, 0)).collect(),
             sag: (0..n).map(|i| around(i, 1)).collect(),
+            lowest,
+            highest,
             carried: (0..n - 1).map(|i| price(earth + 4 * i) + price(earth + 4 * i + 1)).collect(),
         }
     }
@@ -604,7 +639,7 @@ mod tests {
     use crate::section::tests::level;
 
     const PRICES: Prices = Prices { cut: 6.0, fill: 4.0, borrow: 12.0, waste: 5.0, haul: 0.004, yields: 0.9 };
-    const LIMITS: Limits = Limits { rise: 0.08, fall: 0.08, crest: 0.0015, sag: 0.002 };
+    const LIMITS: Limits = Limits { rise: 0.08, fall: 0.08, crest: 0.0015, sag: 0.002, lowest: f64::NEG_INFINITY, highest: f64::INFINITY };
 
     fn problem<'a>(sections: &'a [Section], limits: &'a [Limits], start: f64, end: f64) -> Problem<'a> {
         Problem { step: 20.0, sections, limits, prices: PRICES, start, end, pairs: &[] }
@@ -782,11 +817,15 @@ mod tests {
     fn a_bound_from_bad_prices_is_low_and_never_wrong() {
         let ground = hills(60);
         let sections: Vec<Section> = ground.iter().map(|g| level(*g)).collect();
-        let limits = vec![LIMITS; 60];
+        // Behind the legs, it has to lie 1 to 5 metres below the ground
+        let near = |(i, g): (usize, &f64)| if i > 48 { Limits { lowest: g - 5.0, highest: g - 1.0, ..LIMITS } } else { LIMITS };
+        let limits: Vec<Limits> = ground.iter().enumerate().map(near).collect();
         let pairs: Vec<Pair> = (5..20).map(|a| Pair { a, b: 50 - a, part: 0.6, limit: 5.0 }).collect();
         let problem = Problem { pairs: &pairs, ..problem(&sections, &limits, ground[0], ground[59]) };
         let best = problem.solve(1e-6).unwrap();
         assert!(best.certificate.pairs.iter().any(|p| p.0.max(p.1) > 1.0));
+        assert!(best.certificate.highest.iter().chain(&best.certificate.lowest).filter(|p| **p > 1.0).count() > 2);
+        assert!(best.heights.iter().zip(&ground).take(59).skip(49).all(|(z, g)| *z < g - 1.0 + 1e-6 && *z > g - 5.0 - 1e-6));
         for scale in [0.0, 0.5, 0.99, 1.01, 2.0, -1.0] {
             let c = &best.certificate;
             let changed = |v: &Vec<f64>| v.iter().map(|x| x * scale).collect();
@@ -797,6 +836,8 @@ mod tests {
                 crest: changed(&c.crest),
                 sag: changed(&c.sag),
                 pairs: c.pairs.iter().map(|p| (p.0 * scale, p.1 * scale)).collect(),
+                lowest: changed(&c.lowest),
+                highest: changed(&c.highest),
                 carried: Vec::new(),
             };
             assert!(problem.bound(&other) <= best.cost);

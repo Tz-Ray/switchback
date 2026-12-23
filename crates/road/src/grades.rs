@@ -222,7 +222,7 @@ impl Search<'_> {
         let miss = grades.height(grades.length) - self.problem.end;
         // Legs that lie too high above each other
         let heights = grades.heights(self.problem.sections.len());
-        let over: f64 = self.problem.pairs.iter().map(|p| (p.apart(&heights) - p.limit).max(0.0)).sum();
+        let over: f64 = self.problem.pairs.iter().map(|p| (p.apart(&heights) - p.limit).max(0.0)).sum::<f64>() + outside(self.problem, &heights);
         Found { grades, cost, fine: self.fine * (steep + sharp + (miss.abs() + over) / 100.0) }
     }
 
@@ -292,6 +292,9 @@ impl Search<'_> {
             for sign in [1.0, -1.0] {
                 rules.push(Rule::of_heights(&pair.terms(sign), pair.limit).or_pay(self.fine / 100.0));
             }
+        }
+        for (i, l) in p.limits.iter().enumerate().take(n - 1).skip(1) {
+            rules.extend(l.heights().map(|(sign, limit)| Rule::of_heights(&[(i, sign)], limit).or_pay(self.fine / 100.0)));
         }
         rules.extend(p.prices.rules(n, step, |i| count + i));
         let base = from.heights(n);
@@ -411,6 +414,13 @@ impl Search<'_> {
     }
 }
 
+/// By how much stations are too low or too high, in all
+fn outside(problem: &Problem, heights: &[f64]) -> f64 {
+    let inner = 1..heights.len() - 1;
+    let over = |i: usize| problem.limits[i].heights().map(|(sign, limit)| (sign * heights[i] - limit).max(0.0)).sum::<f64>();
+    inner.map(over).sum()
+}
+
 fn sharp(r: &Rules, v: &Vertex, bend: f64) -> f64 {
     (bend - r.sag * v.length).max(-bend - r.crest * v.length).max(0.0)
 }
@@ -522,7 +532,17 @@ mod tests {
         let (n, step) = (121, 15.0);
         let ground = |s: f64| 300.0 + 12.0 * (s * 0.005).sin() + 4.0 * (s * 0.017).sin();
         let sections: Vec<Section> = (0..n).map(|i| level(ground(i as f64 * step))).collect();
-        let limits = vec![Limits { rise: RULES.grade, fall: RULES.grade, crest: RULES.crest, sag: RULES.sag }; n];
+        let limits = vec![
+            Limits {
+                rise: RULES.grade,
+                fall: RULES.grade,
+                crest: RULES.crest,
+                sag: RULES.sag,
+                lowest: f64::NEG_INFINITY,
+                highest: f64::INFINITY
+            };
+            n
+        ];
         let length = step * (n - 1) as f64;
         let pairs: Vec<Pair> = (10..40).map(|a| Pair { a, b: 110 - a, part: 0.5, limit: 6.0 }).collect();
         let problem = Problem { step, sections: &sections, limits: &limits, prices: PRICES, start: ground(0.0), end: ground(length), pairs: &pairs };
@@ -542,7 +562,17 @@ mod tests {
         let (n, step) = (201, 15.0);
         let ground = |s: f64| 300.0 + 0.03 * s + 14.0 * (s * 0.004).sin() + 5.0 * (s * 0.013).sin() + 1.5 * (s * 0.05).cos();
         let sections: Vec<Section> = (0..n).map(|i| level(ground(i as f64 * step))).collect();
-        let limits = vec![Limits { rise: RULES.grade, fall: RULES.grade, crest: RULES.crest, sag: RULES.sag }; n];
+        let limits = vec![
+            Limits {
+                rise: RULES.grade,
+                fall: RULES.grade,
+                crest: RULES.crest,
+                sag: RULES.sag,
+                lowest: f64::NEG_INFINITY,
+                highest: f64::INFINITY
+            };
+            n
+        ];
         let length = step * (n - 1) as f64;
         let problem = Problem { step, sections: &sections, limits: &limits, prices: PRICES, start: ground(0.0), end: ground(length), pairs: &[] };
         let ideal = problem.solve(1e-6).unwrap();

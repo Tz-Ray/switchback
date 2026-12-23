@@ -37,6 +37,8 @@ WIDTHS = [(3000, 24), (2000, 26), (1000, 27), (800, 28), (600, 29), (500, 30), (
 
 LANE, SHOULDER, DITCH, CUT, FILL = 12 * FOOT, 4 * FOOT, 4 * FOOT, 1.0, 1.5
 REACH = 60.0
+# While a road is planned, its slopes have to reach the ground a little earlier.
+EARLIER = 57.0
 
 
 class Failure(Exception):
@@ -207,6 +209,15 @@ class Section:
                 most = past
         return most
 
+    def within(self):
+        """Below the first height a cut does not reach the ground early enough, and above the second a fill does not."""
+        low, high = -math.inf, math.inf
+        for _, edge, begins, strips in self.sides:
+            near = [(i * self.STEP, strip) for i, strip in enumerate(strips) if i * self.STEP <= EARLIER]
+            low = max(low, min(s[0] for offset, s in near if offset >= begins))
+            high = min(high, max(s[1] for offset, s in near if offset >= edge))
+        return (low, high) if low <= high else ((low + high) / 2,) * 2
+
     def areas(self, z):
         cut = fill = 0.0
         for sign, edge, begins, strips in self.sides:
@@ -367,6 +378,11 @@ def main():
         pull[b + 1] += part * (up - down)
         sum_ -= limit * (up + down)
     for i, s in enumerate(sections):
+        lowest, highest = max(proof["lowest"][i], 0.0), max(proof["highest"][i], 0.0)
+        if lowest or highest:
+            low_, high_ = s.within()
+            pull[i] += highest - lowest
+            sum_ += (lowest * low_ if lowest else 0) - (highest * high_ if highest else 0)
         of_cut, of_fill = price["cut"] - earth[i] * price["yields"], price["fill"] + earth[i]
         if i in (0, n - 1):
             c, f = areas[i]

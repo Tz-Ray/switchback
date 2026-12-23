@@ -126,7 +126,7 @@ fn finish(task: &Task, curves: &[Curve], talk: &dyn Fn(&str)) -> Option<Built> {
     };
     let d = &task.design;
     let sections = sections(task.terrain, d, &layout.poses);
-    let limits = vec![task.limits(); sections.len()];
+    let limits = task.limits(&layout.poses, &sections);
     let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
     let rules = Rules { grade: d.grade, crest: d.crest, sag: d.sag, shortest: d.shortest, worth: 6.0 * task.paving };
     let Some(grades) = build(&problem, rules, &layout.profile.heights, 1e9) else {

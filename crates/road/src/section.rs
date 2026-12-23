@@ -8,6 +8,8 @@ pub struct Section {
     heights: Vec<f64>,
     cut: Side,
     fill: Side,
+    /// If the road is lower than the first or higher than the second, some slope does not reach the ground.
+    pub within: (f64, f64),
 }
 
 /// An area at each height of the table, and its derivative at the bottom and at the top of each layer between two of them
@@ -116,7 +118,7 @@ impl Section {
             let j = count - 1 - i;
             cut.area[j] = cut.area[j + 1] - 0.5 * (all[j + 1] - all[j]) * (cut.slope[j].0 + cut.slope[j].1);
         }
-        Section { heights: all, cut, fill }
+        Section { heights: all, cut, fill, within: (f64::NEG_INFINITY, f64::INFINITY) }
     }
 
     pub fn lowest(&self) -> f64 {

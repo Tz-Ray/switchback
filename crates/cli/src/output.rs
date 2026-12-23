@@ -36,7 +36,7 @@ pub fn report(site: &Site, task: &Task, best: &Built, today: &[Point], out: Opti
     let finished = Finished::new(road, task.terrain);
     let findings = finished.check();
     let sections = sections(task.terrain, &task.design, &layout.poses);
-    let limits = vec![task.limits(); sections.len()];
+    let limits = task.limits(&layout.poses, &sections);
     let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
     let heights = road.grades.heights(sections.len());
     let areas = areas(task, &layout.poses, &heights);
@@ -126,7 +126,7 @@ pub fn report(site: &Site, task: &Task, best: &Built, today: &[Point], out: Opti
             "bound": layout.profile.bound,
             "ideal": layout.profile.cost,
             "step": layout.step,
-            "earth": c.earth, "rise": c.rise, "fall": c.fall, "crest": c.crest, "sag": c.sag,
+            "earth": c.earth, "rise": c.rise, "fall": c.fall, "crest": c.crest, "sag": c.sag, "lowest": c.lowest, "highest": c.highest,
             "pairs": layout.pairs.iter().zip(&c.pairs).map(|(p, price)| json!([p.a, p.b, p.part, p.limit, price.0, price.1])).collect::<Vec<_>>(),
         },
         "today": today,

@@ -5,8 +5,9 @@ use crate::plan::{Plan, Point, Pose};
 use crate::section::Section;
 use crate::terrain::Terrain;
 
-/// So far to each side the ground is looked at, and at so many places
+/// So far to each side the ground is looked at. Slopes have to reach it within that; for a road that is not finished yet, a little earlier.
 const REACH: usize = 60;
+const EARLIER: usize = 57;
 const SPACING: f64 = 1.0;
 /// The heights in the table of a section, above and below the ground in the middle. Most roads stay close to it.
 const HEIGHTS: [f64; 11] = [0.0, 0.6, 1.3, 2.2, 3.5, 5.5, 8.5, 13.0, 21.0, 40.0, 100.0];
@@ -89,6 +90,22 @@ impl Half<'_> {
         self.needs[i]
     }
 
+    /// Between these heights both slopes reach the ground early enough.
+    fn within(&mut self) -> (f64, f64) {
+        let mut within = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..=EARLIER {
+            let (offset, needs) = (i as f64 * SPACING, self.needs(i));
+            // A cut ends where the ground is no longer too high, and a fill where it is no longer too low.
+            if offset >= self.begins {
+                within.0 = within.0.min(needs.0);
+            }
+            if offset >= self.side.edge {
+                within.1 = within.1.max(needs.1);
+            }
+        }
+        within
+    }
+
     /// Adds what a road at this height needs on this side to widths and areas, and says how far it reaches.
     fn add(&mut self, z: f64, cross: &mut Cross) -> f64 {
         /// The part of a strip where something that changes evenly from `a` to `b` is above 0: its width and its area
@@ -166,13 +183,22 @@ impl Across<'_> {
         cross
     }
 
+    /// Between these heights all slopes reach the ground early enough. If there are none, the one in the middle is the least bad.
+    fn within(&mut self) -> (f64, f64) {
+        let [a, b] = [0, 1].map(|i| self.halves[i].within());
+        let (low, high) = (a.0.max(b.0), a.1.min(b.1));
+        if low <= high { (low, high) } else { (0.5 * (low + high), 0.5 * (low + high)) }
+    }
+
     fn section(&mut self) -> Section {
         let middle = self.middle;
         let below = HEIGHTS.iter().skip(1).rev().map(|h| middle - h);
         let heights: Vec<f64> = below.chain(HEIGHTS.iter().map(|h| middle + h)).collect();
         let crosses: Vec<Cross> = heights.iter().map(|z| self.cross(*z)).collect();
         let of = |f: fn(&Cross) -> (f64, f64)| -> Vec<(f64, f64)> { crosses.iter().map(f).collect() };
-        Section::new(&heights, &of(|c| c.widths), &of(|c| c.areas))
+        let mut section = Section::new(&heights, &of(|c| c.widths), &of(|c| c.areas));
+        section.within = self.within();
+        section
     }
 }
 
@@ -193,6 +219,11 @@ pub fn stations(plan: &Plan, count: usize, design: &Design) -> Vec<Pose> {
 /// What digging and filling takes at each station, for all heights
 pub fn sections(terrain: &Terrain, design: &Design, poses: &[Pose]) -> Vec<Section> {
     poses.iter().map(|pose| Across::new(terrain, design, pose).section()).collect()
+}
+
+/// Between which heights the slopes of the road reach the ground early enough
+pub fn within(terrain: &Terrain, design: &Design, pose: &Pose) -> (f64, f64) {
+    Across::new(terrain, design, pose).within()
 }
 
 /// What the road does at one height, straight from the ground
@@ -245,6 +276,24 @@ mod tests {
                 let (cut, fill) = cross(&hill, &design, pose, z).areas;
                 let off = (table.cut(z).value - cut).abs().max((table.fill(z).value - fill).abs());
                 assert!(off < 0.3 + 0.01 * (cut + fill), "{lift}: {off} of {cut} {fill}");
+            }
+        }
+    }
+
+    #[test]
+    fn slopes_reach_the_ground_only_between_some_heights() {
+        // A hillside that is steeper than a fill can be, and flat ground
+        for (steep, name) in [(0.6, "hill"), (0.0, "level")] {
+            let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| steep * p.y + 2.0 * (p.y * 0.1).sin());
+            let design = design();
+            let pose = straight()[3];
+            let (low, high) = within(&hill, &design, &pose);
+            let ground = hill.height(pose.at);
+            assert!(low < high, "{name}: {low} {high}");
+            assert!(if steep > 0.0 { high < ground + 1.0 } else { high > ground + 20.0 && low < ground - 40.0 }, "{name}: {low} {ground} {high}");
+            for (z, good) in [(low + 0.1, true), (low - 0.1, false), (high - 0.1, true), (high + 0.1, false)] {
+                let reach = cross(&hill, &design, &pose, z).reach;
+                assert_eq!(reach[0].max(reach[1]) <= EARLIER as f64, good, "{name} at {z}: {reach:?}");
             }
         }
     }

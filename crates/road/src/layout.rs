@@ -1,6 +1,6 @@
 //! A road between two places: what it costs, and how to make it cheaper by moving its curves.
 
-use crate::corridor::{Cross, cross, sections, stations};
+use crate::corridor::{Cross, cross, sections, stations, within};
 use crate::design::Design;
 use crate::interior::dot;
 use crate::plan::{Curve, Misfit, Plan, Point, Pose, point};
@@ -9,6 +9,8 @@ use crate::quadratic::{Limit, least};
 use crate::search::fit;
 use crate::section::Section;
 use crate::terrain::Terrain;
+
+const FAR: f64 = 25.0;
 
 /// What is given
 pub struct Task<'a> {
@@ -53,8 +55,17 @@ impl Layout {
 }
 
 impl Task<'_> {
-    pub fn limits(&self) -> Limits {
-        Limits { rise: self.design.grade, fall: self.design.grade, crest: self.design.crest, sag: self.design.sag }
+    /// What a profile has to obey at each station
+    pub fn limits(&self, poses: &[Pose], sections: &[Section]) -> Vec<Limits> {
+        let d = &self.design;
+        let of = |(pose, section): (&Pose, &Section)| {
+            // A road is never so far from the ground that what is beyond this would matter.
+            let (ground, (low, high)) = (self.terrain.height(pose.at), section.within);
+            let lowest = if low > ground - FAR { low } else { f64::NEG_INFINITY };
+            let highest = if high < ground + FAR { high } else { f64::INFINITY };
+            Limits { rise: d.grade, fall: d.grade, crest: d.crest, sag: d.sag, lowest, highest }
+        };
+        poses.iter().zip(sections).map(of).collect()
     }
 
     pub fn problem<'a>(&self, step: f64, sections: &'a [Section], limits: &'a [Limits], pairs: &'a [Pair]) -> Problem<'a> {
@@ -84,7 +95,7 @@ impl Task<'_> {
     /// The best profile for a line that is given by places `step` apart
     pub fn profile(&self, poses: &[Pose], step: f64, pairs: &[Pair], tolerance: f64, fine: f64) -> Option<Profile> {
         let sections = sections(self.terrain, &self.design, poses);
-        let limits = vec![self.limits(); poses.len()];
+        let limits = self.limits(poses, &sections);
         self.problem(step, &sections, &limits, pairs).solve_with(tolerance, fine)
     }
 
@@ -193,12 +204,17 @@ impl<'a> Nearly<'a> {
                 poses.push(Pose { at: old.at + Point::direction(old.angle) * slides, ..*old });
             }
         }
-        let limits = task.limits();
+        let limits = &task.design;
         let total = |v: &[f64]| v.iter().sum::<f64>();
         // A longer road may climb and bend more, but earth has further to go.
-        sum -= step * (total(&certificate.rise) * limits.rise + total(&certificate.fall) * limits.fall);
+        sum -= step * ((total(&certificate.rise) + total(&certificate.fall)) * limits.grade);
         sum -= step * step * (total(&certificate.crest) * limits.crest + total(&certificate.sag) * limits.sag);
         sum += step * prices.haul * total(&certificate.carried);
+        // Where the slopes only just reach the ground, that changes with the place.
+        for (i, (low, high)) in certificate.lowest.iter().zip(&certificate.highest).enumerate().filter(|(_, (l, h))| l.max(**h) > 1.0) {
+            let within = within(task.terrain, &task.design, &poses[i]);
+            sum += low * within.0 - high * within.1;
+        }
         // The place next to a station may slide along the other leg, but not further than to the next piece of it.
         let heights = &layout.profile.heights;
         for (old, (up, down)) in layout.pairs.iter().zip(&certificate.pairs) {
@@ -463,11 +479,11 @@ mod tests {
     fn the_quick_slope_is_the_real_one() {
         let hills = hills();
         // As it is, and with a grade that is too gentle for the climb
-        for (fine, grade) in [(f64::INFINITY, 0.1), (1e5, 0.04)] {
+        for (fine, grade) in [(1e6, 0.1), (1e5, 0.04)] {
             let mut task = task(&hills);
             task.design.grade = grade;
             let here = task.lay(&curves(), 15.0, 1e-9, fine).unwrap();
-            assert_eq!(here.profile.over > 1.0, fine.is_finite());
+            assert_eq!(here.profile.over > 1.0, grade < 0.05);
             let nearly = Nearly::new(&task, &here);
             for i in 0..3 {
                 for what in 0..3 {
