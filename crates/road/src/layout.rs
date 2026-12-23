@@ -3,7 +3,7 @@
 use crate::corridor::{Cross, cross, sections, stations};
 use crate::design::Design;
 use crate::plan::{Curve, Misfit, Plan, Point, Pose, point};
-use crate::profile::{Limits, Prices, Problem, Profile};
+use crate::profile::{Limits, Pair, Prices, Problem, Profile};
 use crate::search::fit;
 use crate::section::Section;
 use crate::terrain::Terrain;
@@ -37,12 +37,11 @@ pub struct Layout {
     pub poses: Vec<Pose>,
     pub step: f64,
     pub profile: Profile,
-    /// All costs but the last: paving and earthworks
+    /// Legs of the road that lie above each other
+    pub pairs: Vec<Pair>,
+    /// Paving and earthworks
     pub cost: f64,
-    /// What is added where legs of the road are too close for the slopes between them. Not money, but a way to push them apart. In a strict
-    /// layout: how many square metres are missing, for each metre of road
-    pub crowding: f64,
-    /// And where there is hardly anything left between two spirals
+    /// What is added where there is hardly anything left between two spirals. Not money, but a way to push them apart
     pub squeezing: f64,
 }
 
@@ -50,20 +49,18 @@ pub struct Layout {
 /// not get stuck at them.
 #[derive(Clone, Copy, Debug)]
 pub struct Strictness {
-    /// For each metre of height by which a grade or a curve in the profile is exceeded
+    /// For each metre of height by which a grade or a curve in the profile is exceeded, or a leg is too high above another
     pub fine: f64,
     /// For straight lines and arcs that come close to vanishing between their spirals
     pub squeeze: f64,
-    /// For each metre of road and each square metre by which it is too close to another part of itself
-    pub crowd: f64,
 }
 
-pub const STRICT: Strictness = Strictness { fine: f64::INFINITY, squeeze: 0.0, crowd: 1.0 };
+pub const STRICT: Strictness = Strictness { fine: f64::INFINITY, squeeze: 0.0 };
 
 impl Layout {
     /// What is to become small
     pub fn total(&self) -> f64 {
-        self.cost + self.crowding + self.squeezing + self.profile.fine
+        self.cost + self.squeezing + self.profile.fine
     }
 }
 
@@ -72,8 +69,8 @@ impl Task<'_> {
         Limits { rise: self.design.grade, fall: self.design.grade, crest: self.design.crest, sag: self.design.sag }
     }
 
-    pub fn problem<'a>(&self, step: f64, sections: &'a [Section], limits: &'a [Limits]) -> Problem<'a> {
-        Problem { step, sections, limits, prices: self.prices, start: self.terrain.height(self.from), end: self.terrain.height(self.to) }
+    pub fn problem<'a>(&self, step: f64, sections: &'a [Section], limits: &'a [Limits], pairs: &'a [Pair]) -> Problem<'a> {
+        Problem { step, sections, limits, prices: self.prices, start: self.terrain.height(self.from), end: self.terrain.height(self.to), pairs }
     }
 
     /// The best profile along these curves and what it costs. `spacing`: about how far stations are apart
@@ -89,42 +86,62 @@ impl Task<'_> {
         if poses.iter().any(|p| !self.terrain.contains(p.at)) {
             return Err(Trouble::Outside);
         }
-        let profile = self.profile(&poses, step, tolerance, strictness.fine).ok_or(Trouble::Steep)?;
-        let crowding = strictness.crowd * self.crowding(&poses, &profile.heights, step);
+        let pairs = self.pairs(&poses, step);
+        let profile = self.profile(&poses, step, &pairs, tolerance, strictness.fine).ok_or(Trouble::Steep)?;
         let squeezing = squeezing(&plan, strictness);
-        Ok(Layout { curves: curves.to_vec(), cost: self.paving * plan.length() + profile.cost, plan, poses, step, profile, crowding, squeezing })
+        Ok(Layout { curves: curves.to_vec(), cost: self.paving * plan.length() + profile.cost, plan, poses, step, pairs, profile, squeezing })
     }
 
     /// The best profile for a line that is given by places `step` apart
-    pub fn profile(&self, poses: &[Pose], step: f64, tolerance: f64, fine: f64) -> Option<Profile> {
+    pub fn profile(&self, poses: &[Pose], step: f64, pairs: &[Pair], tolerance: f64, fine: f64) -> Option<Profile> {
         let sections = sections(self.terrain, &self.design, poses);
         let limits = vec![self.limits(); poses.len()];
-        self.problem(step, &sections, &limits).solve_with(tolerance, fine)
+        self.problem(step, &sections, &limits, pairs).solve_with(tolerance, fine)
     }
 
-    /// Legs of a road that climbs in bends lie above each other, and the ground between them must not be steeper than a fill can be.
-    fn crowding(&self, poses: &[Pose], heights: &[f64], step: f64) -> f64 {
+    /// How wide the road is with its ditch, and a metre to spare for what a profile that can be built does differently
+    fn width(&self) -> f64 {
         let shape = &self.design.shape;
-        // With half a metre to spare
-        let road = 2.0 * (shape.lane + shape.shoulder) + shape.ditch + 0.5;
-        let mut sum = 0.0;
-        for (i, (a, za)) in poses.iter().zip(heights).enumerate() {
-            let mut most: f64 = 0.0;
-            let mut j = i + (road / step) as usize + 1;
-            while j < poses.len() {
-                let away = (poses[j].at - a.at).length();
-                let along = (j - i) as f64 * step;
-                let need = road + shape.fill * (heights[j] - za).abs();
+        2.0 * (shape.lane + shape.shoulder) + shape.ditch + 1.0
+    }
+
+    /// Legs of a road that climbs in bends lie above each other. For each station, the nearest places on all legs that come later and may be
+    /// too close
+    pub fn pairs(&self, poses: &[Pose], step: f64) -> Vec<Pair> {
+        let mut pairs = Vec::new();
+        let grounds: Vec<f64> = poses.iter().map(|p| self.terrain.height(p.at)).collect();
+        for (a, pose) in poses.iter().enumerate() {
+            let away = |b: usize| (poses[b].at - pose.at).length();
+            let mut b = a + (self.width() / step) as usize + 1;
+            while b + 1 < poses.len() {
+                let far = away(b);
+                // 8 metres more than on the ground: roads are seldom that high or deep, compared to their other legs.
+                let need = self.width() + self.design.shape.fill * ((grounds[b] - grounds[a]).abs() + 8.0);
                 // On a half circle, the way along is at most pi/2 times the way across. Those are neighbours, not other legs.
-                if along > 1.7 * away && away < need {
-                    most = most.max(need - away);
+                if (b - a) as f64 * step > 1.7 * far && far < need {
+                    if far <= away(b - 1) && far <= away(b + 1) {
+                        pairs.push(self.pair(poses, a, b, b));
+                    }
+                    b += 1;
+                } else {
+                    // What is far away stays far for a while.
+                    b += (((far - need) / (step * (1.0 + self.design.shape.fill * 0.5))) as usize).max(1);
                 }
-                // What is far away stays far for a while.
-                j += (((away - need) / (step * (1.0 + shape.fill * self.design.grade))) as usize).max(1);
             }
-            sum += most * most;
         }
-        sum * step
+        pairs
+    }
+
+    /// The pair of a station and the nearest place on one of the pieces between the stations before `from` and behind `to`
+    fn pair(&self, poses: &[Pose], a: usize, from: usize, to: usize) -> Pair {
+        let p = poses[a].at;
+        let on = |b: usize| {
+            let way = poses[b + 1].at - poses[b].at;
+            let part = ((p - poses[b].at).dot(way) / way.dot(way)).clamp(0.0, 1.0);
+            (b, part, (poses[b].at + way * part - p).length())
+        };
+        let (b, part, away) = (from - 1..=to).map(on).min_by(|x, y| x.2.total_cmp(&y.2)).expect("there is a piece");
+        Pair { a, b, part, limit: (away - self.width()) / self.design.shape.fill }
     }
 
     /// What the earthworks at one place cost for a metre of road, at the prices of a certificate
@@ -144,13 +161,12 @@ impl Task<'_> {
 struct Nearly<'a> {
     task: &'a Task<'a>,
     layout: &'a Layout,
-    crowd: f64,
     /// For each station: the cost of a metre there, and how it changes if the station moves a metre forward
     earthworks: Vec<(f64, f64)>,
 }
 
 impl<'a> Nearly<'a> {
-    fn new(task: &'a Task<'a>, layout: &'a Layout, crowd: f64) -> Nearly<'a> {
+    fn new(task: &'a Task<'a>, layout: &'a Layout) -> Nearly<'a> {
         let certificate = &layout.profile.certificate;
         let earthworks = (0..layout.poses.len())
             .map(|i| {
@@ -159,10 +175,10 @@ impl<'a> Nearly<'a> {
                 (task.earthworks(&layout.poses[i], z, earth), (at(by) - at(-by)) / (2.0 * by))
             })
             .collect();
-        Nearly { task, layout, crowd, earthworks }
+        Nearly { task, layout, earthworks }
     }
 
-    /// The same total as in `lay` but for the squeezing, for curves of which only one, `which`, is slightly different
+    /// The same total as in `lay` but for the squeezing and for what does not depend on the curves, for curves of which only one, `which`, is slightly different
     fn total(&self, curves: &[Curve], which: usize) -> Option<f64> {
         let (task, layout) = (self.task, self.layout);
         let plan = Plan::new(task.from, curves, task.to).ok()?;
@@ -194,7 +210,14 @@ impl<'a> Nearly<'a> {
         sum -= step * (total(&certificate.rise) * limits.rise + total(&certificate.fall) * limits.fall);
         sum -= step * step * (total(&certificate.crest) * limits.crest + total(&certificate.sag) * limits.sag);
         sum += step * prices.haul * total(&certificate.carried);
-        Some(sum + self.crowd * task.crowding(&poses, &layout.profile.heights, step))
+        // The place next to a station may slide along the other leg, but not further than to the next piece of it.
+        let heights = &layout.profile.heights;
+        for (old, (up, down)) in layout.pairs.iter().zip(&certificate.pairs) {
+            let new = task.pair(&poses, old.a, old.b.max(1), (old.b + 1).min(count - 2));
+            let higher = heights[new.b] + new.part * (heights[new.b + 1] - heights[new.b]) - heights[old.a];
+            sum += (up - down) * higher - (up + down) * new.limit;
+        }
+        Some(sum)
     }
 }
 
@@ -264,7 +287,7 @@ impl<'a> Refiner<'a> {
             let plan = Plan::new(self.task.from, &moved(i, by), self.task.to);
             plan.map_or(self.best.squeezing, |plan| squeezing(&plan, self.strictness))
         };
-        let quick = Nearly::new(self.task, &self.best, self.strictness.crowd);
+        let quick = Nearly::new(self.task, &self.best);
         let nearly = |i: usize, by: f64| quick.total(&moved(i, by), i / 3);
         let here = quick.total(&self.best.curves, 0).unwrap_or(self.best.total());
         let (small, tiny) = (0.05, 1e-5);
@@ -374,16 +397,44 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_slope_knows_about_legs_above_each_other() {
+        // Up a steep slope and back again: the upper leg would like to be lower than the lower one lets it.
+        let slope = Terrain::new(point(0.0, 0.0), 10.0, 201, 201, |p| 100.0 + 0.6 * p.y + 3.0 * (p.x * 0.02).sin());
+        let task = Task { from: point(200.0, 600.0), to: point(200.0, 680.0), ..task(&slope) };
+        let curves = [Curve { centre: point(900.0, 645.0), radius: 45.0, left: true, spiral: 41.0 }];
+        let strictness = Strictness { fine: 1e5, squeeze: 0.0 };
+        let here = task.lay(&curves, 15.0, 1e-9, strictness).unwrap();
+        let paid = here.profile.certificate.pairs.iter().filter(|p| p.0.max(p.1) > 10.0).count();
+        assert!(here.pairs.len() > 20 && paid > 5, "{} {paid}", here.pairs.len());
+        let nearly = Nearly::new(&task, &here);
+        for what in 0..3 {
+            let moved = |by: f64| {
+                let c = curves[0];
+                let centre = point(c.centre.x + [by, 0.0, 0.0][what], c.centre.y + [0.0, by, 0.0][what]);
+                [Curve { centre, radius: c.radius + [0.0, 0.0, by][what], ..c }]
+            };
+            let real = |by: f64| {
+                let plan = Plan::new(task.from, &moved(by), task.to).unwrap();
+                task.lay_along(&moved(by), plan, here.poses.len(), 1e-9, strictness).unwrap().total()
+            };
+            let slope = |f: &dyn Fn(f64) -> f64| (f(0.05) - f(-0.05)) / 0.1;
+            let (exact, quick) = (slope(&real), slope(&|by| nearly.total(&moved(by), 0).unwrap()));
+            println!("{what}: {exact:.0} {quick:.0}");
+            assert!((exact - quick).abs() < 250.0 + 0.1 * exact.abs(), "{what}: {exact} {quick}");
+        }
+    }
+
+    #[test]
     fn the_quick_slope_is_the_real_one() {
         let hills = hills();
         // As it is, and with a grade that is too gentle for the climb
         for (fine, grade) in [(f64::INFINITY, 0.1), (1e5, 0.04)] {
             let mut task = task(&hills);
             task.design.grade = grade;
-            let strictness = Strictness { fine, squeeze: 1e4, crowd: 40.0 };
+            let strictness = Strictness { fine, squeeze: 1e4 };
             let here = task.lay(&curves(), 15.0, 1e-9, strictness).unwrap();
             assert_eq!(here.profile.over > 1.0, fine.is_finite());
-            let nearly = Nearly::new(&task, &here, 40.0);
+            let nearly = Nearly::new(&task, &here);
             for i in 0..3 {
                 for what in 0..3 {
                     let moved = |by: f64| {

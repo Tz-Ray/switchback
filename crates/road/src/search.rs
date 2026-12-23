@@ -17,8 +17,6 @@ const LAYERS: usize = 2 * LIFTS as usize + 1;
 const DIRECTIONS: usize = 24;
 /// A piece of road
 const PIECE: f64 = 30.0;
-/// The search uses a part of the allowed grade only, which leaves something for the rounding of crests and sags.
-const GENTLER: f64 = 0.95;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -133,6 +131,8 @@ pub struct Search<'a> {
     /// How much more than its due the way that is left counts. Above 1, the search heads for the end more directly, but what it finds can be
     /// so many times dearer than the cheapest.
     pub haste: f64,
+    /// The part of the allowed grade that is used, which leaves something for the rounding of crests and sags
+    pub gentler: f64,
 }
 
 impl<'a> Search<'a> {
@@ -151,6 +151,7 @@ impl<'a> Search<'a> {
             rows,
             found: 0.0,
             haste: 1.0,
+            gentler: 0.95,
         }
     }
 
@@ -207,7 +208,7 @@ impl<'a> Search<'a> {
             z: f64,
         }
         let task = self.task;
-        let grade = GENTLER * task.design.grade;
+        let grade = self.gentler * task.design.grade;
         let layer = |place: usize, lift: i32| place * LAYERS + (lift + LIFTS) as usize;
         let grounds: Vec<f64> = (0..self.columns * self.rows).map(|p| task.terrain.height(self.middle(p))).collect();
         self.guide = vec![f32::INFINITY; self.columns * self.rows * LAYERS];
@@ -274,7 +275,7 @@ impl<'a> Search<'a> {
         }
         // Spirals make curves a little larger.
         let radius = design.radius + design.spiral * design.spiral / (24.0 * design.radius);
-        let grade = GENTLER * design.grade;
+        let grade = self.gentler * design.grade;
         let reach = PIECE * 1.5;
         // What the way from here to the end costs at least, as far as the guide knows. Around it things are rounded, hence the neighbours.
         let (haste, guide) = (self.haste, std::mem::take(&mut self.guide));

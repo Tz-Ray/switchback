@@ -136,6 +136,11 @@ impl Design {
         })
     }
 
+    /// The same with grades and curves in the profile that keep something in reserve
+    pub fn gentler(&self, part: f64) -> Design {
+        Design { grade: part * self.grade, crest: part * self.crest, sag: part * self.sag, ..self.clone() }
+    }
+
     /// How much the road is banked where it is so curved. At the smallest radius this is the most that is allowed; in between it is the curve
     /// of the British Columbia supplement to the Canadian guide, which is close to the manual's tables and has no corners.
     pub fn banked(&self, curvature: f64) -> f64 {

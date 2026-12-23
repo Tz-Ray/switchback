@@ -389,3 +389,34 @@ impl<S: System> Interior<S> {
         (self.rules.iter().zip(&step.rules).map(rule).sum::<f64>() + layers) / self.pairs as f64
     }
 }
+
+/// Cholesky's decomposition, in place in the lower half
+pub fn decompose(m: &mut [Vec<f64>]) {
+    for i in 0..m.len() {
+        let (before, rest) = m.split_at_mut(i);
+        let row = &mut rest[0];
+        for j in 0..i {
+            let sum: f64 = row[..j].iter().zip(&before[j][..j]).map(|(a, b)| a * b).sum();
+            row[j] = (row[j] - sum) / before[j][j];
+        }
+        let sum: f64 = row[..i].iter().map(|a| a * a).sum();
+        row[i] = (row[i] - sum).max(1e-12 * row[i].abs()).max(1e-300).sqrt();
+    }
+}
+
+pub fn divide(m: &[Vec<f64>], right: &mut [f64]) {
+    let n = right.len();
+    for i in 0..n {
+        let sum: f64 = m[i][..i].iter().zip(&right[..i]).map(|(a, b)| a * b).sum();
+        right[i] = (right[i] - sum) / m[i][i];
+    }
+    for i in (0..n).rev() {
+        right[i] /= m[i][i];
+        let value = right[i];
+        right[..i].iter_mut().zip(&m[i]).for_each(|(r, a)| *r -= a * value);
+    }
+}
+
+pub fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}

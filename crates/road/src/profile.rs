@@ -13,7 +13,7 @@
 //! is less than the cost of every possible profile: it is a sum of minima, one for each station, that everybody can check. If it is
 //! close to the cost of the profile that was found, that one is close to the best.
 
-use crate::interior::{Interior, Rule, System};
+use crate::interior::{Interior, Rule, System, decompose, divide};
 use crate::section::Section;
 
 /// What things cost, in money for a cubic metre
@@ -73,6 +73,31 @@ pub struct Problem<'a> {
     pub prices: Prices,
     pub start: f64,
     pub end: f64,
+    /// Legs of the road that lie above each other
+    pub pairs: &'a [Pair],
+}
+
+/// A station that has another part of the road beside it. The ground between them must not become steeper than a fill can be, so one may be
+/// only so much higher than the other.
+#[derive(Clone, Copy, Debug)]
+pub struct Pair {
+    pub a: usize,
+    /// The place on the other leg lies between this station and the next one, at `part` of the way.
+    pub b: usize,
+    pub part: f64,
+    /// In metres
+    pub limit: f64,
+}
+
+impl Pair {
+    /// How much higher one leg is than the other
+    pub fn apart(&self, heights: &[f64]) -> f64 {
+        (heights[self.b] + self.part * (heights[self.b + 1] - heights[self.b]) - heights[self.a]).abs()
+    }
+
+    fn terms(&self, sign: f64) -> [(usize, f64); 3] {
+        [(self.a, -sign), (self.b, sign * (1.0 - self.part)), (self.b + 1, sign * self.part)]
+    }
 }
 
 /// Prices that prove how cheap a profile can be at best. All but `earth` are at least 0.
@@ -86,6 +111,8 @@ pub struct Certificate {
     /// For being as curved as possible at each station; nothing at the first and the last
     pub crest: Vec<f64>,
     pub sag: Vec<f64>,
+    /// Prices of the limits for each pair, first for the second leg being higher
+    pub pairs: Vec<(f64, f64)>,
     /// How many cubic metres are carried from each station to the next, in either direction. The proof does not need it.
     pub carried: Vec<f64>,
 }
@@ -103,7 +130,19 @@ pub struct Profile {
     pub rounds: usize,
 }
 
+/// Where earth goes, in cubic metres as they are in a fill
+#[derive(Clone, Debug)]
+pub struct Moves {
+    /// What earth is worth at each station
+    pub earth: Vec<f64>,
+    /// How much is carried from each station to the next, below 0 if it goes the other way
+    pub onward: Vec<f64>,
+    /// How much is brought to each station from elsewhere, below 0 if it is taken away
+    pub outside: Vec<f64>,
+}
+
 /// A symmetric matrix in which each unknown is coupled with the next four only
+#[derive(Default)]
 struct Band {
     rows: Vec<[f64; 5]>,
 }
@@ -158,20 +197,44 @@ impl Band {
 }
 
 /// Heights and earth prices of all stations are the unknowns, in turn. The first and the last height stay.
+#[derive(Default)]
 struct Free {
     band: Band,
+    /// Rules between stations that are far apart do not fit into the band. They change the solution by a mix of a few others (Woodbury's
+    /// formula). For each: its terms, and what it would do alone
+    far: Vec<([(usize, f64); 4], Vec<f64>)>,
+    /// How much of each, as a decomposed matrix
+    mix: Vec<Vec<f64>>,
+}
+
+impl Free {
+    fn along(terms: &[(usize, f64); 4], unknowns: &[f64]) -> f64 {
+        terms.iter().map(|(i, f)| f * unknowns[*i]).sum()
+    }
 }
 
 impl System for Free {
     fn prepare(&mut self, stations: &[(f64, f64, f64)], rules: &[Rule], stiff: &[f64]) {
         let n = stations.len();
         self.band = Band::new(2 * n);
+        let mut softs = Vec::new();
+        self.far.clear();
         for (i, (zz, ze, ee)) in stations.iter().enumerate() {
             self.band.add(2 * i, 2 * i, *zz);
             self.band.add(2 * i, 2 * i + 1, *ze);
             self.band.add(2 * i + 1, 2 * i + 1, *ee);
         }
         for (rule, stiff) in rules.iter().zip(stiff) {
+            let places = || rule.terms().map(|t| t.0);
+            if places().max() > places().min().map(|i| i + 4) {
+                let mut terms = [(0, 0.0); 4];
+                terms.iter_mut().zip(rule.terms()).for_each(|(t, r)| *t = r);
+                // The first and the last height stay.
+                terms.iter_mut().filter(|t| t.0 == 0 || t.0 == 2 * n - 2).for_each(|t| t.1 = 0.0);
+                self.far.push((terms, Vec::new()));
+                softs.push(1.0 / stiff);
+                continue;
+            }
             for (i, a) in rule.terms() {
                 for (j, b) in rule.terms().filter(|(j, _)| *j >= i) {
                     self.band.add(i, j, a * b * stiff);
@@ -181,6 +244,18 @@ impl System for Free {
         self.band.fix(0);
         self.band.fix(2 * n - 2);
         self.band.eliminate();
+        for (terms, alone) in &mut self.far {
+            let mut right = vec![0.0; 2 * n];
+            terms.iter().for_each(|(i, f)| right[*i] += f);
+            *alone = self.band.solve(right);
+        }
+        let row = |(i, (terms, _)): (usize, &([(usize, f64); 4], Vec<f64>))| {
+            let mut row: Vec<f64> = self.far.iter().map(|(_, alone)| Free::along(terms, alone)).collect();
+            row[i] += softs[i];
+            row
+        };
+        self.mix = self.far.iter().enumerate().map(row).collect();
+        decompose(&mut self.mix);
     }
 
     fn solve(&self, stations: &[(f64, f64)], mut unknowns: Vec<f64>) -> Vec<f64> {
@@ -190,7 +265,13 @@ impl System for Free {
         }
         let last = unknowns.len() - 2;
         (unknowns[0], unknowns[last]) = (0.0, 0.0);
-        self.band.solve(unknowns)
+        let mut all = self.band.solve(unknowns);
+        let mut parts: Vec<f64> = self.far.iter().map(|(terms, _)| Free::along(terms, &all)).collect();
+        divide(&self.mix, &mut parts);
+        for ((_, alone), part) in self.far.iter().zip(parts) {
+            all.iter_mut().zip(alone).for_each(|(a, f)| *a -= part * f);
+        }
+        all
     }
 
     fn station(&self, i: usize, unknowns: &[f64]) -> (f64, f64) {
@@ -311,6 +392,61 @@ impl Problem<'_> {
         all.value_at(all.top().0)
     }
 
+    /// What each station needs, below 0 if it has too much, in cubic metres
+    pub fn need(&self, heights: &[f64]) -> Vec<f64> {
+        let of = |(i, z): (usize, &f64)| self.share(i) * (self.sections[i].fill(*z).value - self.prices.yields * self.sections[i].cut(*z).value);
+        heights.iter().enumerate().map(of).collect()
+    }
+
+    /// Where the earth goes, for the least cost of carrying it.
+    ///
+    /// The best prices tell: earth is carried only where its price rises by just what the way costs, brought only where the price is that of
+    /// bringing it, and taken away only where it is that of taking it away. All that remains is to find amounts that fit together.
+    pub fn moves(&self, need: &[f64]) -> Moves {
+        let (n, by) = (need.len(), self.prices.haul * self.step);
+        let (lowest, highest) = self.prices.worth();
+        let mut all = Carrying { lowest, highest, value: 0.0, slope: 0.0, kinks: Vec::new() };
+        let mut tops = Vec::with_capacity(n);
+        for (i, need) in need.iter().enumerate() {
+            if i > 0 {
+                all.spread(by);
+            }
+            all.value += need * all.lowest;
+            all.slope += need;
+            tops.push(all.top().0);
+        }
+        let mut earth = tops;
+        for i in (0..n - 1).rev() {
+            earth[i] = earth[i].clamp(earth[i + 1] - by, earth[i + 1] + by);
+        }
+        // Which amounts are possible behind each station, and at each station from outside, as the least and the most
+        let tiny = 1e-9 * (highest - lowest);
+        let all = f64::INFINITY;
+        let onward = |i: usize| match earth.get(i + 1).map_or(0.0, |next| next - earth[i]) {
+            _ if i + 1 == n => (0.0, 0.0),
+            _ if by <= tiny => (-all, all),
+            rises if rises >= by - tiny => (0.0, all),
+            rises if rises <= tiny - by => (-all, 0.0),
+            _ => (0.0, 0.0),
+        };
+        let outside = |i: usize| (if earth[i] <= lowest + tiny { -all } else { 0.0 }, if earth[i] >= highest - tiny { all } else { 0.0 });
+        let mut can = vec![(0.0, 0.0)];
+        for i in 0..n {
+            let ((low, high), from, to) = (can[i], outside(i), onward(i));
+            let (low, high) = (low - need[i] + from.0, high - need[i] + from.1);
+            can.push((low.clamp(to.0, to.1), high.clamp(to.0, to.1)));
+        }
+        let mut moves = Moves { earth, onward: vec![0.0; n], outside: vec![0.0; n] };
+        let mut behind: f64 = 0.0;
+        for i in (0..n).rev() {
+            moves.onward[i] = behind;
+            let before = (behind + need[i]).clamp(can[i].0, can[i].1);
+            moves.outside[i] = behind + need[i] - before;
+            behind = before;
+        }
+        moves
+    }
+
     /// No profile within the limits costs less than this, whatever the certificate says. The better its prices, the closer it comes.
     ///
     /// Why: take any profile. Its carrying costs at least the sum of earth price times need, for all allowed earth prices. And for each limit
@@ -337,6 +473,11 @@ impl Problem<'_> {
                 tilt[j] += factor * (sag - crest);
             }
             sum -= h * h * (crest * self.limits[i].crest + sag * self.limits[i].sag);
+        }
+        for (pair, (up, down)) in self.pairs.iter().zip(&certificate.pairs) {
+            let (up, down) = (up.max(0.0), down.max(0.0));
+            pair.terms(up - down).iter().for_each(|(i, f)| tilt[*i] += f);
+            sum -= (up + down) * pair.limit;
         }
         for i in 0..n {
             let share = self.share(i);
@@ -366,6 +507,11 @@ impl Problem<'_> {
             let bend = |sign: f64| [(2 * i - 2, sign), (2 * i, -2.0 * sign), (2 * i + 2, sign)];
             rules.push(Rule::new(&bend(-1.0), h * h * self.limits[i].crest).or_pay(fine));
             rules.push(Rule::new(&bend(1.0), h * h * self.limits[i].sag).or_pay(fine));
+        }
+        for pair in self.pairs {
+            for sign in [1.0, -1.0] {
+                rules.push(Rule::new(&pair.terms(sign).map(|(i, f)| (2 * i, f)), pair.limit).or_pay(fine));
+            }
         }
         rules.extend(self.prices.rules(n, h, |i| 2 * i + 1));
         rules
@@ -403,7 +549,7 @@ impl Problem<'_> {
             })
             .collect();
         let shares = (0..n).map(|i| self.share(i)).collect();
-        let system = Free { band: Band::new(0) };
+        let system = Free::default();
         let mut inside = Interior::new(system, at, self.rules(fine), vec![0.0; n], self.sections, shares, self.prices);
         let mut best: Option<Profile> = None;
         for round in 1..=ROUNDS {
@@ -436,10 +582,12 @@ impl Problem<'_> {
         let n = self.sections.len();
         let price = |i: usize| rules[i].price;
         let bends = 2 * (n - 1);
-        let earth = bends + 2 * (n - 2);
+        let pairs = bends + 2 * (n - 2);
+        let earth = pairs + 2 * self.pairs.len();
         let around = |i: usize, which: usize| if i == 0 || i == n - 1 { 0.0 } else { price(bends + 2 * (i - 1) + which) };
         Certificate {
             earth: at.iter().skip(1).step_by(2).copied().collect(),
+            pairs: (0..self.pairs.len()).map(|i| (price(pairs + 2 * i), price(pairs + 2 * i + 1))).collect(),
             rise: (0..n - 1).map(|i| price(2 * i)).collect(),
             fall: (0..n - 1).map(|i| price(2 * i + 1)).collect(),
             crest: (0..n).map(|i| around(i, 0)).collect(),
@@ -458,7 +606,7 @@ mod tests {
     const LIMITS: Limits = Limits { rise: 0.08, fall: 0.08, crest: 0.0015, sag: 0.002 };
 
     fn problem<'a>(sections: &'a [Section], limits: &'a [Limits], start: f64, end: f64) -> Problem<'a> {
-        Problem { step: 20.0, sections, limits, prices: PRICES, start, end }
+        Problem { step: 20.0, sections, limits, prices: PRICES, start, end, pairs: &[] }
     }
 
     /// Hills and valleys that repeat themselves only after a long time
@@ -490,6 +638,53 @@ mod tests {
                 let bend = w[0] - 2.0 * w[1] + w[2];
                 assert!((-0.0015 * 400.0 - 1e-6..=0.002 * 400.0 + 1e-6).contains(&bend), "{bend}");
             }
+        }
+    }
+
+    #[test]
+    fn legs_above_each_other_keep_their_distance() {
+        let n = 200;
+        let ground = hills(n);
+        let sections: Vec<Section> = ground.iter().map(|g| level(*g)).collect();
+        let limits = vec![LIMITS; n];
+        let free = problem(&sections, &limits, ground[0], ground[n - 1]);
+        let alone = free.solve(1e-6).unwrap();
+        let pairs: Vec<Pair> = (10..40).map(|a| Pair { a, b: 150 - a, part: 0.3, limit: 4.0 }).collect();
+        assert!(pairs.iter().any(|p| p.apart(&alone.heights) > 10.0));
+        let bound = Problem { pairs: &pairs, ..free };
+        let p = bound.solve(1e-6).unwrap();
+        println!("with legs: {:.0} at least {:.0} instead of {:.0}, {} rounds", p.cost, p.bound, alone.cost, p.rounds);
+        assert!(pairs.iter().all(|pair| pair.apart(&p.heights) < 4.0 + 1e-6));
+        assert!(p.cost > alone.cost * 1.001 && p.cost - p.bound < 1e-5 * p.cost);
+        // Whoever may pay for it does so only where that is cheaper.
+        let paid = bound.solve_with(1e-6, 500.0).unwrap();
+        assert!(paid.over > 0.0 && paid.cost + paid.fine < p.cost && paid.cost + paid.fine - paid.bound < 1e-5 * p.cost);
+    }
+
+    #[test]
+    fn earth_goes_where_it_is_said_to_and_costs_as_much() {
+        let mut seed = 7_u64;
+        let mut roll = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for round in 0..300 {
+            let n = 3 + roll(40) as usize;
+            // Whole numbers make many prices equal, which is the hard case.
+            let need: Vec<f64> = (0..n).map(|_| roll(41) as f64 - 20.0).collect();
+            let prices = Prices { borrow: 1.0 + roll(9) as f64, waste: roll(6) as f64, haul: 0.05 * roll(12) as f64, ..PRICES };
+            let (sections, limits) = (vec![level(0.0); n], vec![LIMITS; n]);
+            let problem = Problem { prices, ..problem(&sections, &limits, 0.0, 0.0) };
+            let m = problem.moves(&need);
+            let mut comes = 0.0;
+            let mut cost = 0.0;
+            for i in 0..n {
+                assert!((comes + m.outside[i] - need[i] - m.onward[i]).abs() < 1e-6, "round {round}, station {i}");
+                comes = m.onward[i];
+                cost += prices.haul * 20.0 * comes.abs() + prices.worth().1 * m.outside[i].max(0.0) - prices.worth().0 * (-m.outside[i]).max(0.0);
+            }
+            assert_eq!(comes, 0.0);
+            assert!((cost - problem.carrying(&need)).abs() < 1e-6, "round {round}: {cost} {}", problem.carrying(&need));
         }
     }
 
@@ -587,8 +782,10 @@ mod tests {
         let ground = hills(60);
         let sections: Vec<Section> = ground.iter().map(|g| level(*g)).collect();
         let limits = vec![LIMITS; 60];
-        let problem = problem(&sections, &limits, ground[0], ground[59]);
+        let pairs: Vec<Pair> = (5..20).map(|a| Pair { a, b: 50 - a, part: 0.6, limit: 5.0 }).collect();
+        let problem = Problem { pairs: &pairs, ..problem(&sections, &limits, ground[0], ground[59]) };
         let best = problem.solve(1e-6).unwrap();
+        assert!(best.certificate.pairs.iter().any(|p| p.0.max(p.1) > 1.0));
         for scale in [0.0, 0.5, 0.99, 1.01, 2.0, -1.0] {
             let c = &best.certificate;
             let changed = |v: &Vec<f64>| v.iter().map(|x| x * scale).collect();
@@ -598,6 +795,7 @@ mod tests {
                 fall: changed(&c.fall),
                 crest: changed(&c.crest),
                 sag: changed(&c.sag),
+                pairs: c.pairs.iter().map(|p| (p.0 * scale, p.1 * scale)).collect(),
                 carried: Vec::new(),
             };
             assert!(problem.bound(&other) <= best.cost);

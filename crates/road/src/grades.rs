@@ -5,7 +5,7 @@
 //! rules are linear. The heights are not, so they are replaced by their tangents again and again, each time around the best place found so
 //! far (sequential convex programming), and each time the least cost is found exactly.
 
-use crate::interior::{Interior, Rule, System};
+use crate::interior::{Interior, Rule, System, decompose, divide, dot};
 use crate::profile::{Problem, ROUNDS};
 
 /// Where two grades meet, and how long the parabola between them is; it begins half of that before and ends half of that behind.
@@ -121,37 +121,6 @@ impl Tridiagonal {
     }
 }
 
-/// Cholesky's decomposition, in place in the lower half
-fn decompose(m: &mut [Vec<f64>]) {
-    for i in 0..m.len() {
-        let (before, rest) = m.split_at_mut(i);
-        let row = &mut rest[0];
-        for j in 0..i {
-            let sum: f64 = row[..j].iter().zip(&before[j][..j]).map(|(a, b)| a * b).sum();
-            row[j] = (row[j] - sum) / before[j][j];
-        }
-        let sum: f64 = row[..i].iter().map(|a| a * a).sum();
-        row[i] = (row[i] - sum).max(1e-12 * row[i].abs()).max(1e-300).sqrt();
-    }
-}
-
-fn divide(m: &[Vec<f64>], right: &mut [f64]) {
-    let n = right.len();
-    for i in 0..n {
-        let sum: f64 = m[i][..i].iter().zip(&right[..i]).map(|(a, b)| a * b).sum();
-        right[i] = (right[i] - sum) / m[i][i];
-    }
-    for i in (0..n).rev() {
-        right[i] /= m[i][i];
-        let value = right[i];
-        right[..i].iter_mut().zip(&m[i]).for_each(|(r, a)| *r -= a * value);
-    }
-}
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
 impl System for Tangent {
     fn prepare(&mut self, stations: &[(f64, f64, f64)], rules: &[Rule], stiff: &[f64]) {
         let (n, m) = (stations.len(), self.count);
@@ -242,7 +211,10 @@ impl Search<'_> {
         let steep: f64 = grades.slopes.iter().map(|s| (s.abs() - r.grade).max(0.0)).sum();
         let sharp: f64 = grades.vertices.iter().zip(grades.slopes.windows(2)).map(|(v, s)| sharp(r, v, s[1] - s[0])).sum();
         let miss = grades.height(grades.length) - self.problem.end;
-        Found { grades, cost, fine: self.fine * (steep + sharp + miss.abs() / 100.0) }
+        // Legs that lie too high above each other. The steps do not know about this, so it only says which of them are good.
+        let heights = grades.heights(self.problem.sections.len());
+        let over: f64 = self.problem.pairs.iter().map(|p| (p.apart(&heights) - p.limit).max(0.0)).sum();
+        Found { grades, cost, fine: self.fine * (steep + sharp + (miss.abs() + over) / 100.0) }
     }
 
     /// The best nearby. `reach`: how far curves may move and by how much they may become longer or shorter, in metres. With 0 only the grades
@@ -537,7 +509,7 @@ mod tests {
         let sections: Vec<Section> = (0..n).map(|i| level(ground(i as f64 * step))).collect();
         let limits = vec![Limits { rise: RULES.grade, fall: RULES.grade, crest: RULES.crest, sag: RULES.sag }; n];
         let length = step * (n - 1) as f64;
-        let problem = Problem { step, sections: &sections, limits: &limits, prices: PRICES, start: ground(0.0), end: ground(length) };
+        let problem = Problem { step, sections: &sections, limits: &limits, prices: PRICES, start: ground(0.0), end: ground(length), pairs: &[] };
         let ideal = problem.solve(1e-6).unwrap();
         let grades = build(&problem, RULES, &ideal.heights, 1e9).unwrap();
         let cost = problem.cost(&grades.heights(n));
