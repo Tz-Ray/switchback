@@ -10,8 +10,8 @@
 <body>
 <main id="stage">
     <canvas id="map" tabindex="0" aria-label="Map with the road. Drag to move it, right-drag or Shift-drag to turn it, scroll to come closer. Arrow keys move, plus and minus zoom."></canvas>
-    <button class="pin" id="from" type="button" aria-label="Start of the road. Drag it, or move it with the arrow keys."><span><b>A</b></span></button>
-    <button class="pin" id="to" type="button" aria-label="End of the road. Drag it, or move it with the arrow keys."><span><b>B</b></span></button>
+    <button class="pin" id="from" type="button" hidden aria-label="Start of the road. Drag it, or move it with the arrow keys."><span><b>A</b></span></button>
+    <button class="pin" id="to" type="button" hidden aria-label="End of the road. Drag it, or move it with the arrow keys."><span><b>B</b></span></button>
     <div id="dot" hidden></div>
     <div id="signs" hidden>
         <ul id="sign-list"></ul>
@@ -30,7 +30,7 @@
     <form id="ask">
         <label>Where <select id="site"></select></label>
         <label>Design speed <select id="speed"></select></label>
-        <button id="go" type="submit" class="main">Lay out a road</button>
+        <button id="go" type="submit" class="main" disabled>Lay out a road</button>
         <button id="stop" type="button" hidden>Stop</button>
         <p id="hint">Drag A and B to where the road should begin and end. <button id="reset" type="button" class="link" hidden>Back to the finished road</button></p>
     </form>

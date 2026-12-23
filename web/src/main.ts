@@ -164,7 +164,7 @@ function show(f: Finished | undefined): void {
         repaint();
         return;
     }
-    view.setRoad(f.across, f.step);
+    view.setRoad(f.across);
     view.setStrokes([...ground(), stroke(middleOf(f), RED, 3, 700)]);
     drawing.show({ stations: f.heights.map((_, i) => i * f.step), ground: f.ground, road: f.heights }, f);
     const { cost, volumes, curves, grades, length, proof, findings, overtaking, speed } = f.report;
@@ -374,6 +374,8 @@ async function choose(i: number): Promise<void> {
     view.setMap(site.map);
     orbit.show(site.map, road, canvas.clientWidth / canvas.clientHeight);
     show(site.saved);
+    for (const pin of Object.values(pins)) pin.hidden = false;
+    $<HTMLButtonElement>('go').disabled = false;
 }
 
 /** Puts an end of the road somewhere else. The road that was shown no longer fits then. */

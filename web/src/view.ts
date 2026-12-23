@@ -45,46 +45,51 @@ void main() {
 const COMMON = `
 uniform vec3 uEye;
 uniform float uOutside;
+uniform vec2 uRange;
 const vec3 SUN = vec3(-0.52, 0.55, 0.65);
 vec3 far(vec3 colour, vec3 at) {
     float away = length(at - uEye);
     return mix(colour, vec3(0.78, 0.85, 0.90), uOutside * (1.0 - exp(-away * away / 1.6e7)));
 }`;
 
-const GROUND_FRAGMENT = `#version 300 es
-precision highp float;
-in vec3 vAt;
-in vec3 vUp;
-uniform vec2 uRange;
-uniform sampler2D uMask;
-uniform vec4 uMasked; // where the mask begins, and one over its size
-out vec4 colour;
-${COMMON}
-float contour(float gap) {
-    float k = vAt.z / gap;
+/** What the ground looks like: a map with contour lines, or grass and rock */
+const GROUND = `
+float contour(float z, float gap) {
+    float k = z / gap;
     float width = fwidth(k);
     float away = abs(fract(k - 0.5) - 0.5) / max(width, 1e-6);
     return (1.0 - smoothstep(0.5, 1.3, away)) * (1.0 - smoothstep(0.12, 0.45, width));
 }
-void main() {
-    vec2 m = (vAt.xy - uMasked.xy) * uMasked.zw;
-    if (uMasked.z > 0.0 && all(greaterThan(m, vec2(0.0))) && all(lessThan(m, vec2(1.0))) && texture(uMask, m).r > 0.5) discard;
-    vec3 up = normalize(vUp);
-    float high = clamp((vAt.z - uRange.x) / (uRange.y - uRange.x), 0.0, 1.0);
-    float steep = 1.0 - up.z;
+vec3 ground(vec3 at, vec3 up) {
+    float high = clamp((at.z - uRange.x) / (uRange.y - uRange.x), 0.0, 1.0);
     vec3 paper = mix(mix(vec3(0.76, 0.83, 0.69), vec3(0.93, 0.90, 0.78), smoothstep(0.0, 0.55, high)), vec3(0.97, 0.95, 0.92), smoothstep(0.5, 1.0, high));
     vec3 grass = mix(vec3(0.46, 0.49, 0.27), vec3(0.67, 0.60, 0.38), smoothstep(0.1, 0.9, high));
-    grass = mix(grass, vec3(0.47, 0.41, 0.35), smoothstep(0.18, 0.42, steep));
-    float light = 0.42 + 0.72 * max(dot(up, normalize(SUN)), 0.0);
-    vec3 all_ = mix(paper, grass, uOutside) * light;
-    float lines = max(0.45 * contour(10.0), 0.85 * contour(50.0)) * (1.0 - uOutside);
-    colour = vec4(far(mix(all_, vec3(0.55, 0.36, 0.22), lines), vAt), 1.0);
+    grass = mix(grass, vec3(0.47, 0.41, 0.35), smoothstep(0.18, 0.42, 1.0 - up.z));
+    vec3 lit = mix(paper, grass, uOutside) * (0.42 + 0.72 * max(dot(up, normalize(SUN)), 0.0));
+    float lines = max(0.45 * contour(at.z, 10.0), 0.85 * contour(at.z, 50.0)) * (1.0 - uOutside);
+    return far(mix(lit, vec3(0.55, 0.36, 0.22), lines), at);
+}`;
+
+const GROUND_FRAGMENT = `#version 300 es
+precision highp float;
+in vec3 vAt;
+in vec3 vUp;
+uniform sampler2D uMask;
+uniform vec4 uMasked; // where the mask begins, and one over its size
+out vec4 colour;
+${COMMON}
+${GROUND}
+void main() {
+    vec3 all_ = ground(vAt, normalize(vUp));
+    vec2 m = (vAt.xy - uMasked.xy) * uMasked.zw;
+    if (uMasked.z > 0.0 && all(greaterThan(m, vec2(0.0))) && all(lessThan(m, vec2(1.0))) && texture(uMask, m).r > 0.95) discard;
+    colour = vec4(all_, 1.0);
 }`;
 
 const ROAD_VERTEX = `#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aAt;
-layout(location = 1) in vec3 aWhat; // metres from the middle, metres along the road, and what it is
+layout(location = 1) in vec3 aWhat; // metres from the middle, metres to the end of the slope, and what it is
 uniform mat4 uView;
 out vec3 vAt;
 out vec3 vWhat;
@@ -98,6 +103,8 @@ void main() {
 const SURFACE = 0;
 const CUT = 1;
 const FILL = 2;
+/** So many points a slope has */
+const WING = 14;
 
 const ROAD_FRAGMENT = `#version 300 es
 precision highp float;
@@ -106,6 +113,7 @@ in vec3 vWhat;
 uniform float uLane;
 out vec4 colour;
 ${COMMON}
+${GROUND}
 float stripe(float from, float to) {
     float x = vWhat.x;
     float soft = max(fwidth(x), 1e-4);
@@ -115,6 +123,7 @@ float stripe(float from, float to) {
 void main() {
     vec3 up = normalize(cross(dFdx(vAt), dFdy(vAt)));
     if (up.z < 0.0) up = -up;
+    vec3 natural = ground(vAt, up);
     float light = 0.42 + 0.72 * max(dot(up, normalize(SUN)), 0.0);
     vec3 c;
     if (vWhat.z < 0.5) {
@@ -127,7 +136,8 @@ void main() {
     } else {
         c = mix(vec3(0.27, 0.62, 0.57), vec3(0.52, 0.50, 0.34), uOutside);
     }
-    colour = vec4(far(c * light, vAt), 1.0);
+    // Behind the end of a slope, the ground is as it was.
+    colour = vec4(vWhat.z > 0.5 && vWhat.y < 0.0 ? natural : far(c * light, vAt), 1.0);
 }`;
 
 const MASK_VERTEX = `#version 300 es
@@ -284,43 +294,52 @@ export class View {
     }
 
     /** `across`: five places for each station, from the left to the right, on the map */
-    setRoad(across: number[] | null, step = 0): void {
+    setRoad(across: number[] | null): void {
         const { gl, map } = this;
         this.masked = [0, 0, 0, 0];
         this.faceCount = 0;
         if (!across || !map) return;
         const [cx, cy] = map.middle;
         const count = across.length / 15;
-        // The slopes, a little more of them hidden under the ground, and the surface
-        const COLUMNS = 9;
+        // For each station from the left to the right: a slope, the surface, and the other slope. Next to a long slope there may be a short one.
+        // So a slope is drawn as far as the longest nearby goes, and what lies behind its own end follows the ground. That leaves no holes.
+        const COLUMNS = 2 * WING + 3;
         const points = new Float32Array(count * COLUMNS * 6);
+        const at = (i: number, k: number): V3 => [across[15 * i + 3 * k]! - cx, across[15 * i + 3 * k + 1]! - cy, across[15 * i + 3 * k + 2]!];
+        const flat = (a: V3, b: V3): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+        const long = [[0, 1], [4, 3]].map(([toe, edge]) => {
+            const own = Array.from({ length: count }, (_, i) => flat(at(i, toe!), at(i, edge!)));
+            return own.map((_, i) => 1 + Math.max(...own.slice(Math.max(0, i - 2), i + 3)));
+        });
         for (let i = 0; i < count; i++) {
-            const p = [0, 1, 2, 3, 4].map((k): V3 => [across[15 * i + 3 * k]! - cx, across[15 * i + 3 * k + 1]! - cy, across[15 * i + 3 * k + 2]!]);
-            const [toeA, edgeA, middle, edgeB, toeB] = p as [V3, V3, V3, V3, V3];
-            for (const toe of [toeA, toeB]) toe[2] = map.drawn([toe[0] + cx, toe[1] + cy]);
-            const width = (e: V3): number => Math.hypot(e[0] - middle[0], e[1] - middle[1]);
-            const beyond = (edge: V3, toe: V3): V3 => {
-                const far = Math.hypot(toe[0] - edge[0], toe[1] - edge[1]) || 1;
-                const [x, y] = [toe[0] + (4 * (toe[0] - edge[0])) / far, toe[1] + (4 * (toe[1] - edge[1])) / far];
-                return [x, y, map.drawn([x + cx, y + cy]) - 1.5];
-            };
-            const kind = (edge: V3, toe: V3): number => (toe[2] > edge[2] ? CUT : FILL);
-            const [a, b] = [kind(edgeA, toeA), kind(edgeB, toeB)];
-            const [wa, wb] = [width(edgeA), -width(edgeB)];
-            const all: [V3, number, number][] = [
-                [beyond(edgeA, toeA), 0, a], [toeA, 0, a], [edgeA, 0, a],
-                [edgeA, wa, SURFACE], [middle, 0, SURFACE], [edgeB, wb, SURFACE],
-                [edgeB, 0, b], [toeB, 0, b], [beyond(edgeB, toeB), 0, b],
-            ];
-            all.forEach(([at, side, what], k) => points.set([...at, side, i * step, what], (i * COLUMNS + k) * 6));
+            const put = (k: number, p: V3, side: number, left: number, what: number): void => points.set([...p, side, left, what], (i * COLUMNS + k) * 6);
+            const middle = at(i, 2);
+            for (const side of [0, 1]) {
+                const [toe, edge] = [at(i, side ? 4 : 0), at(i, side ? 3 : 1)];
+                const own = flat(toe, edge);
+                const end = map.drawn([toe[0] + cx, toe[1] + cy]);
+                const kind = toe[2] > edge[2] ? CUT : FILL;
+                const wide = flat(edge, middle);
+                const column = (k: number): number => (side ? COLUMNS - 1 - k : k);
+                for (let k = 0; k < WING; k++) {
+                    // The first one hides under the ground.
+                    const out = k === 0 ? long[side]![i]! + 4 : (long[side]![i]! * (WING - 1 - k)) / (WING - 2);
+                    const [x, y] = [0, 1].map((c) => edge[c]! + ((edge[c]! - middle[c]!) / wide) * out) as [number, number];
+                    const natural = map.drawn([x + cx, y + cy]) - (k === 0 ? 1.5 : 0);
+                    put(column(k), [x, y, out <= own ? edge[2] + ((end - edge[2]) * out) / own : natural], 0, own - out, kind);
+                }
+                put(column(WING), edge, side ? -wide : wide, 0, SURFACE);
+            }
+            put(WING + 1, middle, 0, 0, SURFACE);
         }
         const faces: number[] = [];
         const cover: number[] = [];
         for (let i = 0; i + 1 < count; i++) {
-            for (const k of [0, 1, 3, 4, 6, 7]) {
+            for (let k = 0; k + 1 < COLUMNS; k++) {
+                if (k === WING - 1 || k === WING + 2) continue; // between the edge of the slope and that of the surface
                 const [a, b, c, d] = [i * COLUMNS + k, i * COLUMNS + k + 1, (i + 1) * COLUMNS + k, (i + 1) * COLUMNS + k + 1];
                 faces.push(a, b, c, b, d, c);
-                if (k !== 0 && k !== 7) cover.push(a, b, c, b, d, c);
+                if (k !== 0 && k !== COLUMNS - 2) cover.push(a, b, c, b, d, c);
             }
         }
         gl.bindVertexArray(this.roadArray);
@@ -403,6 +422,7 @@ export class View {
             gl.uniformMatrix4fv(p.at('uView'), false, this.matrix);
             gl.uniform3f(p.at('uEye'), ...camera.eye);
             gl.uniform1f(p.at('uOutside'), camera.outside);
+            gl.uniform2f(p.at('uRange'), ...this.range);
         };
         common(this.ground);
         gl.activeTexture(gl.TEXTURE1);
@@ -413,7 +433,6 @@ export class View {
         gl.uniform1i(this.ground.at('uMask'), 1);
         gl.uniform3f(this.ground.at('uShape'), cell, unit, lowest);
         gl.uniform2i(this.ground.at('uCount'), columns, rows);
-        gl.uniform2f(this.ground.at('uRange'), ...this.range);
         gl.uniform4f(this.ground.at('uMasked'), ...this.masked);
         gl.bindVertexArray(this.nothing);
         gl.drawElements(gl.TRIANGLES, this.cellCount, gl.UNSIGNED_INT, 0);
