@@ -13,6 +13,7 @@
 //! is less than the cost of every possible profile: it is a sum of minima, one for each station, that everybody can check. If it is
 //! close to the cost of the profile that was found, that one is close to the best.
 
+use crate::interior::{Interior, Rule, System};
 use crate::section::Section;
 
 /// What things cost, in money for a cubic metre
@@ -28,6 +29,28 @@ pub struct Prices {
     pub haul: f64,
     /// How many cubic metres of fill one cubic metre of cut makes
     pub yields: f64,
+}
+
+impl Prices {
+    /// What earth prices must obey. `index`: where the price of a station is among the unknowns
+    pub(crate) fn rules(&self, stations: usize, step: f64, index: impl Fn(usize) -> usize) -> Vec<Rule> {
+        let mut rules = Vec::with_capacity(4 * stations);
+        for i in 0..stations {
+            if i + 1 < stations {
+                rules.push(Rule::of_prices(&[(index(i), -1.0), (index(i + 1), 1.0)], step * self.haul));
+                rules.push(Rule::of_prices(&[(index(i), 1.0), (index(i + 1), -1.0)], step * self.haul));
+            }
+            rules.push(Rule::of_prices(&[(index(i), 1.0)], self.worth().1));
+            rules.push(Rule::of_prices(&[(index(i), -1.0)], -self.worth().0));
+        }
+        rules
+    }
+
+    /// What earth is worth at the least and at the most. Nobody pays more for taking it away than for spreading it beside the road, nor more
+    /// for bringing it than for digging a cut wider. This also makes every part of the cost convex, so the best profile can be found.
+    pub fn worth(&self) -> (f64, f64) {
+        (-self.waste.min(self.fill), self.borrow.min(self.cut / self.yields))
+    }
 }
 
 /// What the heights have to obey between two stations, or around one
@@ -63,6 +86,8 @@ pub struct Certificate {
     /// For being as curved as possible at each station; nothing at the first and the last
     pub crest: Vec<f64>,
     pub sag: Vec<f64>,
+    /// How many cubic metres are carried from each station to the next, in either direction. The proof does not need it.
+    pub carried: Vec<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,43 +97,20 @@ pub struct Profile {
     pub certificate: Certificate,
     /// No profile costs less than this.
     pub bound: f64,
+    /// By how much limits are exceeded, in metres of height and in all, and what is paid for that. 0 unless it was allowed
+    pub over: f64,
+    pub fine: f64,
     pub rounds: usize,
 }
 
-/// An inequality `sum of factor * unknown <= limit` with its slack and its price. The unknowns are the height and the earth price of each
-/// station, in turn, so those of the same kind are two apart.
-struct Rule {
-    first: usize,
-    factors: [f64; 3],
-    limit: f64,
-    slack: f64,
-    price: f64,
-}
-
-impl Rule {
-    fn new(first: usize, factors: [f64; 3], limit: f64) -> Rule {
-        Rule { first, factors, limit, slack: 1.0, price: 1.0 }
-    }
-
-    fn terms(&self) -> impl Iterator<Item = (usize, f64)> + use<> {
-        let first = self.first;
-        self.factors.into_iter().enumerate().filter(|(_, f)| *f != 0.0).map(move |(i, f)| (first + 2 * i, f))
-    }
-
-    fn sum(&self, unknowns: &[f64]) -> f64 {
-        self.terms().map(|(i, f)| f * unknowns[i]).sum()
-    }
-}
-
-/// A symmetric matrix in which each unknown is coupled with the next four only, and what stands on the right side
+/// A symmetric matrix in which each unknown is coupled with the next four only
 struct Band {
     rows: Vec<[f64; 5]>,
-    right: Vec<f64>,
 }
 
 impl Band {
     fn new(n: usize) -> Band {
-        Band { rows: vec![[0.0; 5]; n], right: vec![0.0; n] }
+        Band { rows: vec![[0.0; 5]; n] }
     }
 
     fn add(&mut self, i: usize, j: usize, value: f64) {
@@ -121,28 +123,78 @@ impl Band {
             self.rows[i - back][back] = 0.0;
         }
         self.rows[i] = [1.0, 0.0, 0.0, 0.0, 0.0];
-        self.right[i] = 0.0;
     }
 
     /// Gauss's elimination without exchanging rows. That is safe here: the heights alone give a positive definite matrix and the earth
-    /// prices alone a negative definite one, and then no pivot can become 0.
-    fn solve(mut self) -> Vec<f64> {
+    /// prices alone a negative definite one, and then no pivot can become 0. Afterwards each row is divided by its pivot.
+    fn eliminate(&mut self) {
         let n = self.rows.len();
         for i in 0..n {
             let row = self.rows[i];
             for a in 1..5.min(n - i) {
                 let factor = row[a] / row[0];
+                self.rows[i][a] = factor;
                 for b in a..5.min(n - i) {
                     self.rows[i + a][b - a] -= factor * row[b];
                 }
-                self.right[i + a] -= factor * self.right[i];
+            }
+        }
+    }
+
+    /// The solution, after `eliminate`
+    fn solve(&self, mut right: Vec<f64>) -> Vec<f64> {
+        let n = self.rows.len();
+        for i in 0..n {
+            for a in 1..5.min(n - i) {
+                right[i + a] -= self.rows[i][a] * right[i];
             }
         }
         for i in (0..n).rev() {
-            let known: f64 = (1..5.min(n - i)).map(|a| self.rows[i][a] * self.right[i + a]).sum();
-            self.right[i] = (self.right[i] - known) / self.rows[i][0];
+            let known: f64 = (1..5.min(n - i)).map(|a| self.rows[i][a] * right[i + a]).sum();
+            right[i] = right[i] / self.rows[i][0] - known;
         }
-        self.right
+        right
+    }
+}
+
+/// Heights and earth prices of all stations are the unknowns, in turn. The first and the last height stay.
+struct Free {
+    band: Band,
+}
+
+impl System for Free {
+    fn prepare(&mut self, stations: &[(f64, f64, f64)], rules: &[Rule], stiff: &[f64]) {
+        let n = stations.len();
+        self.band = Band::new(2 * n);
+        for (i, (zz, ze, ee)) in stations.iter().enumerate() {
+            self.band.add(2 * i, 2 * i, *zz);
+            self.band.add(2 * i, 2 * i + 1, *ze);
+            self.band.add(2 * i + 1, 2 * i + 1, *ee);
+        }
+        for (rule, stiff) in rules.iter().zip(stiff) {
+            for (i, a) in rule.terms() {
+                for (j, b) in rule.terms().filter(|(j, _)| *j >= i) {
+                    self.band.add(i, j, a * b * stiff);
+                }
+            }
+        }
+        self.band.fix(0);
+        self.band.fix(2 * n - 2);
+        self.band.eliminate();
+    }
+
+    fn solve(&self, stations: &[(f64, f64)], mut unknowns: Vec<f64>) -> Vec<f64> {
+        for (i, (z, earth)) in stations.iter().enumerate() {
+            unknowns[2 * i] += z;
+            unknowns[2 * i + 1] += earth;
+        }
+        let last = unknowns.len() - 2;
+        (unknowns[0], unknowns[last]) = (0.0, 0.0);
+        self.band.solve(unknowns)
+    }
+
+    fn station(&self, i: usize, unknowns: &[f64]) -> (f64, f64) {
+        (unknowns[2 * i], unknowns[2 * i + 1])
     }
 }
 
@@ -223,9 +275,12 @@ impl Carrying {
     }
 }
 
+/// More rounds than that do not help.
+pub(crate) const ROUNDS: usize = 60;
+
 impl Problem<'_> {
     /// How many metres of road each station stands for
-    fn share(&self, i: usize) -> f64 {
+    pub(crate) fn share(&self, i: usize) -> f64 {
         if i == 0 || i + 1 == self.sections.len() { 0.5 * self.step } else { self.step }
     }
 
@@ -244,7 +299,8 @@ impl Problem<'_> {
 
     /// The least cost of bringing earth to where it is needed and taking away what is left over
     pub fn carrying(&self, need: &[f64]) -> f64 {
-        let mut all = Carrying { lowest: -self.prices.waste, highest: self.prices.borrow, value: 0.0, slope: 0.0, kinks: Vec::new() };
+        let (lowest, highest) = self.prices.worth();
+        let mut all = Carrying { lowest, highest, value: 0.0, slope: 0.0, kinks: Vec::new() };
         for (i, n) in need.iter().enumerate() {
             if i > 0 {
                 all.spread(self.prices.haul * self.step);
@@ -263,7 +319,7 @@ impl Problem<'_> {
     pub fn bound(&self, certificate: &Certificate) -> f64 {
         let (n, p, h) = (self.sections.len(), &self.prices, self.step);
         // Whatever comes in, only prices that are allowed are used.
-        let mut earth: Vec<f64> = certificate.earth.iter().map(|e| e.clamp(-p.waste, p.borrow)).collect();
+        let mut earth: Vec<f64> = certificate.earth.iter().map(|e| e.clamp(p.worth().0, p.worth().1)).collect();
         for i in 1..n {
             earth[i] = earth[i].clamp(earth[i - 1] - p.haul * h, earth[i - 1] + p.haul * h);
         }
@@ -299,27 +355,19 @@ impl Problem<'_> {
         cut * section.cut(z).value + fill * section.fill(z).value + tilt * z
     }
 
-    fn rules(&self) -> Vec<Rule> {
+    fn rules(&self, fine: f64) -> Vec<Rule> {
         let (n, h) = (self.sections.len(), self.step);
-        let mut rules = Vec::with_capacity(10 * n);
+        let mut rules = Vec::with_capacity(8 * n);
         for (i, l) in self.limits.iter().enumerate().take(n - 1) {
-            rules.push(Rule::new(2 * i, [-1.0, 1.0, 0.0], h * l.rise));
-            rules.push(Rule::new(2 * i, [1.0, -1.0, 0.0], h * l.fall));
+            rules.push(Rule::new(&[(2 * i, -1.0), (2 * i + 2, 1.0)], h * l.rise).or_pay(fine));
+            rules.push(Rule::new(&[(2 * i, 1.0), (2 * i + 2, -1.0)], h * l.fall).or_pay(fine));
         }
         for i in 1..n - 1 {
-            rules.push(Rule::new(2 * (i - 1), [-1.0, 2.0, -1.0], h * h * self.limits[i].crest));
-            rules.push(Rule::new(2 * (i - 1), [1.0, -2.0, 1.0], h * h * self.limits[i].sag));
-            rules.push(Rule::new(2 * i, [1.0, 0.0, 0.0], self.sections[i].highest()));
-            rules.push(Rule::new(2 * i, [-1.0, 0.0, 0.0], -self.sections[i].lowest()));
+            let bend = |sign: f64| [(2 * i - 2, sign), (2 * i, -2.0 * sign), (2 * i + 2, sign)];
+            rules.push(Rule::new(&bend(-1.0), h * h * self.limits[i].crest).or_pay(fine));
+            rules.push(Rule::new(&bend(1.0), h * h * self.limits[i].sag).or_pay(fine));
         }
-        for i in 0..n {
-            if i + 1 < n {
-                rules.push(Rule::new(2 * i + 1, [-1.0, 1.0, 0.0], h * self.prices.haul));
-                rules.push(Rule::new(2 * i + 1, [1.0, -1.0, 0.0], h * self.prices.haul));
-            }
-            rules.push(Rule::new(2 * i + 1, [1.0, 0.0, 0.0], self.prices.borrow));
-            rules.push(Rule::new(2 * i + 1, [-1.0, 0.0, 0.0], self.prices.waste));
-        }
+        rules.extend(self.prices.rules(n, h, |i| 2 * i + 1));
         rules
     }
 
@@ -327,98 +375,53 @@ impl Problem<'_> {
     ///
     /// `tolerance`: how much dearer than the bound the result may be, as a share of the cost.
     pub fn solve(&self, tolerance: f64) -> Option<Profile> {
+        self.solve_with(tolerance, f64::INFINITY)
+    }
+
+    /// The same, but limits may be exceeded, for so much money per metre of height. Then there always is a profile, and where nothing that
+    /// obeys the limits is possible, it shows by how much they are missed.
+    pub fn solve_with(&self, tolerance: f64, fine: f64) -> Option<Profile> {
         let n = self.sections.len();
         assert!(n >= 3 && self.limits.len() == n, "a profile needs three stations, and limits for each");
-        let p = &self.prices;
+        // To begin with, the road follows the ground, but smoothly, and earth has the price in the middle.
+        let (lowest, highest) = self.prices.worth();
+        let even: Vec<f64> = self.sections.iter().map(Section::even).collect();
+        let around = ((100.0 / self.step) as usize).max(1);
         // Heights and earth prices, in turn
-        let mut at: Vec<f64> = (0..n)
+        let at: Vec<f64> = (0..n)
             .flat_map(|i| {
-                let straight = self.start + (self.end - self.start) * i as f64 / (n - 1) as f64;
-                let s = &self.sections[i];
-                let z = if i == 0 || i == n - 1 { straight } else { straight.clamp(s.lowest() + 1.0, s.highest() - 1.0) };
-                [z, 0.5 * (p.borrow - p.waste)]
+                let near = around.min(i).min(n - 1 - i);
+                let mean = even[i - near..=i + near].iter().sum::<f64>() / (2 * near + 1) as f64;
+                let z = if i == 0 {
+                    self.start
+                } else if i == n - 1 {
+                    self.end
+                } else {
+                    mean
+                };
+                [z, 0.5 * (highest + lowest)]
             })
             .collect();
-        let mut rules = self.rules();
-        let typical =
-            (0..n).map(|i| self.share(i) * (p.cut * self.sections[i].cut(at[2 * i]).value + p.fill * self.sections[i].fill(at[2 * i]).value));
-        let mut centre = typical.sum::<f64>() / n as f64 + 1.0;
-        for rule in &mut rules {
-            rule.slack = (rule.limit - rule.sum(&at)).max(0.1 * rule.limit.abs()).max(1e-3);
-            rule.price = centre / rule.slack;
-        }
+        let shares = (0..n).map(|i| self.share(i)).collect();
+        let system = Free { band: Band::new(0) };
+        let mut inside = Interior::new(system, at, self.rules(fine), vec![0.0; n], self.sections, shares, self.prices);
         let mut best: Option<Profile> = None;
-        for round in 1..=100 {
-            let mut system = Band::new(2 * n);
-            for i in 0..n {
-                let (share, earth) = (self.share(i), at[2 * i + 1]);
-                let (cut, fill) = (self.sections[i].cut(at[2 * i]), self.sections[i].fill(at[2 * i]));
-                let (for_cut, for_fill) = (share * (p.cut - earth * p.yields), share * (p.fill + earth));
-                system.add(2 * i, 2 * i, (for_cut * cut.bend + for_fill * fill.bend).max(1e-9 * centre));
-                system.right[2 * i] -= for_cut * cut.slope + for_fill * fill.slope;
-                system.add(2 * i, 2 * i + 1, share * (fill.slope - p.yields * cut.slope));
-                system.right[2 * i + 1] -= share * (fill.value - p.yields * cut.value);
-            }
-            for rule in &rules {
-                // Heights are to make the cost small and earth prices to make it large, hence the sign.
-                let sign = if rule.first % 2 == 0 { 1.0 } else { -1.0 };
-                let excess = rule.sum(&at) + rule.slack - rule.limit;
-                let stiff = rule.price / rule.slack;
-                let push = centre / rule.slack + stiff * excess;
-                for (i, a) in rule.terms() {
-                    system.right[i] -= sign * a * push;
-                    for (j, b) in rule.terms().filter(|(j, _)| *j >= i) {
-                        system.add(i, j, sign * a * b * stiff);
-                    }
-                }
-            }
-            system.fix(0);
-            system.fix(2 * n - 2);
-            let step = system.solve();
-            if step.iter().any(|s| !s.is_finite()) {
+        for round in 1..=ROUNDS {
+            if !inside.round() {
                 break;
             }
-            // How far one can go until a slack or a price would become 0
-            let mut length: f64 = 1.0;
-            let moves: Vec<(f64, f64)> = rules
-                .iter()
-                .map(|rule| {
-                    let excess = rule.sum(&at) + rule.slack - rule.limit;
-                    let slack = -excess - rule.sum(&step);
-                    let price = (centre - rule.price * (rule.slack + slack)) / rule.slack;
-                    for (value, change) in [(rule.slack, slack), (rule.price, price)] {
-                        if change < 0.0 {
-                            length = length.min(-0.99 * value / change);
-                        }
-                    }
-                    (slack, price)
-                })
-                .collect();
-            for (a, s) in at.iter_mut().zip(&step) {
-                *a += length * s;
-            }
-            for (rule, (slack, price)) in rules.iter_mut().zip(moves) {
-                rule.slack += length * slack;
-                rule.price += length * price;
-            }
-            let mean = rules.iter().map(|r| r.slack * r.price).sum::<f64>() / rules.len() as f64;
-            centre = mean
-                * if length > 0.9 {
-                    0.1
-                } else if length > 0.5 {
-                    0.3
-                } else {
-                    0.8
-                };
-            let excess = rules.iter().map(|r| r.sum(&at) - r.limit).fold(0.0, f64::max);
-            if excess < 1e-7 {
-                let heights: Vec<f64> = at.iter().step_by(2).copied().collect();
-                let certificate = self.certificate(&at, &rules);
-                let (cost, bound) = (self.cost(&heights), self.bound(&certificate));
-                let done = cost - bound <= tolerance * cost.abs();
+            // What the proof will miss, about. Making it takes a while, so not before it can be good enough.
+            let heights = inside.heights();
+            let cost = self.cost(&heights);
+            if inside.excess() < 1e-7 && (inside.gap() < 20.0 * tolerance * cost.abs() || round == ROUNDS) {
+                let fined = inside.rules.iter().map(|r| r.fined(&inside.at));
+                let (over, fine) = fined.fold((0.0, 0.0), |sum, f| (sum.0 + f.0, sum.1 + f.1));
+                let certificate = self.certificate(&inside.at, &inside.rules);
+                let bound = self.bound(&certificate);
+                let done = cost + fine - bound <= tolerance * cost.abs();
                 let bound = best.as_ref().map_or(bound, |b| b.bound.max(bound));
-                if best.as_ref().is_none_or(|b| cost < b.cost || bound > b.bound) {
-                    best = Some(Profile { heights, cost, certificate, bound, rounds: round });
+                if best.as_ref().is_none_or(|b| cost + fine < b.cost + b.fine || bound > b.bound) {
+                    best = Some(Profile { heights, cost, certificate, bound, over, fine, rounds: round });
                 }
                 if done {
                     break;
@@ -433,13 +436,15 @@ impl Problem<'_> {
         let n = self.sections.len();
         let price = |i: usize| rules[i].price;
         let bends = 2 * (n - 1);
-        let around = |i: usize, which: usize| if i == 0 || i == n - 1 { 0.0 } else { price(bends + 4 * (i - 1) + which) };
+        let earth = bends + 2 * (n - 2);
+        let around = |i: usize, which: usize| if i == 0 || i == n - 1 { 0.0 } else { price(bends + 2 * (i - 1) + which) };
         Certificate {
             earth: at.iter().skip(1).step_by(2).copied().collect(),
             rise: (0..n - 1).map(|i| price(2 * i)).collect(),
             fall: (0..n - 1).map(|i| price(2 * i + 1)).collect(),
             crest: (0..n).map(|i| around(i, 0)).collect(),
             sag: (0..n).map(|i| around(i, 1)).collect(),
+            carried: (0..n - 1).map(|i| price(earth + 4 * i) + price(earth + 4 * i + 1)).collect(),
         }
     }
 }
@@ -562,7 +567,14 @@ mod tests {
             };
             let n = 1 + roll(7) as usize;
             let need: Vec<i32> = (0..n).map(|_| roll(9) as i32 - 4).collect();
-            let prices = Prices { haul: 0.05 * f64::from(1 + roll(12)), borrow: f64::from(1 + roll(9)), waste: f64::from(roll(6)), ..PRICES };
+            let prices = Prices {
+                haul: 0.05 * f64::from(1 + roll(12)),
+                borrow: f64::from(1 + roll(9)),
+                waste: f64::from(roll(6)),
+                cut: 100.0,
+                fill: 100.0,
+                yields: 0.9,
+            };
             let problem = Problem { prices, ..problem(&sections, &limits, 0.0, 0.0) };
             let found = problem.carrying(&need.iter().map(|n| f64::from(*n)).collect::<Vec<_>>());
             let forced = carried_by_force(&need, &prices, 20.0);
@@ -586,6 +598,7 @@ mod tests {
                 fall: changed(&c.fall),
                 crest: changed(&c.crest),
                 sag: changed(&c.sag),
+                carried: Vec::new(),
             };
             assert!(problem.bound(&other) <= best.cost);
         }
@@ -596,5 +609,12 @@ mod tests {
         let (sections, limits) = (vec![level(0.0); 20], vec![LIMITS; 20]);
         assert!(problem(&sections, &limits, 0.0, 39.0).solve(1e-6).is_none());
         assert!(problem(&sections, &limits, 0.0, 29.0).solve(1e-6).is_some());
+        // 19 steps of 1.6 metres: 39 metres are 8.6 too many, and one can pay for them.
+        let p = problem(&sections, &limits, 0.0, 39.0).solve_with(1e-6, 1e6).unwrap();
+        assert!((p.over - 8.6).abs() < 1e-3 && (p.fine - 8.6e6).abs() < 1e3, "{} {}", p.over, p.fine);
+        // Where limits can be obeyed, a high enough fine changes nothing.
+        let strict = problem(&sections, &limits, 0.0, 25.0).solve(1e-7).unwrap();
+        let free = problem(&sections, &limits, 0.0, 25.0).solve_with(1e-7, 1e6).unwrap();
+        assert!((strict.cost - free.cost - free.fine).abs() < 1e-5 * strict.cost, "{} {} {}", strict.cost, free.cost, free.fine);
     }
 }

@@ -1,0 +1,265 @@
+//! The road with its slopes in the ground: how wide it is, and how much has to be moved.
+
+use crate::design::Design;
+use crate::plan::{Plan, Point, Pose};
+use crate::section::Section;
+use crate::terrain::Terrain;
+
+/// So far to each side the ground is looked at, and at so many places
+const REACH: usize = 60;
+const SPACING: f64 = 1.0;
+/// The heights in the table of a section, above and below the ground in the middle. Most roads stay close to it.
+const HEIGHTS: [f64; 11] = [0.0, 0.6, 1.3, 2.2, 3.5, 5.5, 8.5, 13.0, 21.0, 40.0, 100.0];
+
+/// One half of the road and of its slopes, measured from the middle outwards
+#[derive(Clone, Copy, Debug)]
+pub struct Side {
+    /// Where the ground may begin
+    pub edge: f64,
+    /// How much higher than the middle the road is there; in between it rises evenly.
+    pub rise: f64,
+    /// Up to here nothing may be higher than what a driver can look over.
+    pub clear: f64,
+}
+
+/// What a driver can look over: 2 feet
+const LOW: f64 = 0.61;
+
+impl Side {
+    /// The left and the right side
+    pub fn both(design: &Design, curvature: f64) -> [Side; 2] {
+        let (bank, wider, clear) = (design.banked(curvature), design.wider(curvature), design.clear(curvature));
+        let edge = design.shape.lane + design.shape.shoulder;
+        [1.0, -1.0].map(|sign| {
+            if sign * curvature > 0.0 {
+                Side { edge: edge + wider, rise: -bank * (edge + wider), clear }
+            } else {
+                Side { edge, rise: bank * edge, clear: 0.0 }
+            }
+        })
+    }
+
+    /// The lowest and the highest that the finished ground may be at an offset, seen from the middle of the road. On the road these are the
+    /// same. Beside it, ground that is lower gets a fill, ground that is higher a cut, and what is in between stays as it is.
+    pub fn allowed(&self, design: &Design, offset: f64) -> (f64, f64) {
+        let beyond = offset - self.edge;
+        if beyond <= 0.0 {
+            let surface = self.rise * offset / self.edge;
+            return (surface, surface);
+        }
+        let slope = |from: f64| (offset - from).max(0.0) / design.shape.cut;
+        let highest = slope(self.edge + design.shape.ditch).min(LOW + slope(self.clear));
+        (self.rise - beyond / design.shape.fill, self.rise + highest)
+    }
+
+    /// Where the slopes begin on their way up. What is higher than allowed before that has to go in any case.
+    fn begins(&self, design: &Design) -> f64 {
+        self.clear.max(self.edge + design.shape.ditch)
+    }
+}
+
+/// What a side of the road needs at one place, looked at only as far as somebody asks. A road at height z needs a cut where z is below the
+/// first number, and a fill where z is above the second.
+struct Half<'a> {
+    terrain: &'a Terrain,
+    design: &'a Design,
+    pose: Pose,
+    out: Point,
+    /// Positive if the side is inside a curve: what is outside is longer than what is inside.
+    curvature: f64,
+    side: Side,
+    /// From here on, a slope that has reached the ground ends.
+    begins: f64,
+    needs: Vec<(f64, f64)>,
+}
+
+impl Half<'_> {
+    fn needs(&mut self, i: usize) -> (f64, f64) {
+        while self.needs.len() <= i {
+            let offset = self.needs.len() as f64 * SPACING;
+            let ground = self.terrain.height(self.pose.at + self.out * offset);
+            let (lowest, highest) = self.side.allowed(self.design, offset);
+            self.needs.push((ground - highest, ground - lowest));
+        }
+        self.needs[i]
+    }
+
+    /// Adds what a road at this height needs on this side to widths and areas, and says how far it reaches.
+    fn add(&mut self, z: f64, cross: &mut Cross) -> f64 {
+        /// The part of a strip where something that changes evenly from `a` to `b` is above 0: its width and its area
+        fn above(a: f64, b: f64) -> (f64, f64) {
+            if a > 0.0 && b > 0.0 {
+                (1.0, 0.5 * (a + b))
+            } else if a <= 0.0 && b <= 0.0 {
+                (0.0, 0.0)
+            } else {
+                let high = a.max(b);
+                let part = high / (a - b).abs();
+                (part, 0.5 * part * high)
+            }
+        }
+        let mut reach = self.side.edge;
+        let mut last = self.needs(0);
+        let (mut cutting, mut filling) = (true, true);
+        for i in 1..=REACH {
+            let next = self.needs(i);
+            let offset = i as f64 * SPACING;
+            let weight = (1.0 - self.curvature * (offset - 0.5 * SPACING)).max(0.0) * SPACING;
+            let mut far: f64 = 0.0;
+            if cutting {
+                let (width, area) = above(last.0 - z, next.0 - z);
+                cross.widths.0 += weight * width;
+                cross.areas.0 += weight * area;
+                far = width;
+                cutting = next.0 > z || offset < self.begins;
+            }
+            if filling {
+                let (width, area) = above(z - last.1, z - next.1);
+                cross.widths.1 += weight * width;
+                cross.areas.1 += weight * area;
+                far = far.max(width);
+                filling = next.1 < z || offset < self.side.edge;
+            }
+            if far > 0.0 {
+                reach = reach.max(offset - SPACING * (1.0 - far));
+            }
+            if !cutting && !filling {
+                break;
+            }
+            last = next;
+        }
+        reach
+    }
+}
+
+/// The road at one place, with both sides
+struct Across<'a> {
+    middle: f64,
+    halves: [Half<'a>; 2],
+}
+
+impl Across<'_> {
+    fn new<'a>(terrain: &'a Terrain, design: &'a Design, pose: &Pose) -> Across<'a> {
+        let left = Point::direction(pose.angle).left();
+        let [a, b] = Side::both(design, pose.curvature);
+        let half = |sign: f64, side: Side| Half {
+            terrain,
+            design,
+            pose: *pose,
+            out: left * sign,
+            curvature: sign * pose.curvature,
+            begins: side.begins(design),
+            side,
+            needs: Vec::with_capacity(REACH + 1),
+        };
+        Across { middle: terrain.height(pose.at), halves: [half(1.0, a), half(-1.0, b)] }
+    }
+
+    fn cross(&mut self, z: f64) -> Cross {
+        let mut cross = Cross::default();
+        cross.reach = [0, 1].map(|i| self.halves[i].add(z, &mut cross));
+        cross
+    }
+
+    fn section(&mut self) -> Section {
+        let middle = self.middle;
+        let below = HEIGHTS.iter().skip(1).rev().map(|h| middle - h);
+        let heights: Vec<f64> = below.chain(HEIGHTS.iter().map(|h| middle + h)).collect();
+        let crosses: Vec<Cross> = heights.iter().map(|z| self.cross(*z)).collect();
+        let of = |f: fn(&Cross) -> (f64, f64)| -> Vec<(f64, f64)> { crosses.iter().map(f).collect() };
+        Section::new(&heights, &of(|c| c.widths), &of(|c| c.areas))
+    }
+}
+
+/// What the road does to the ground at one place, first of the cut and then of the fill
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cross {
+    pub widths: (f64, f64),
+    pub areas: (f64, f64),
+    /// How far the slopes go to the left and to the right
+    pub reach: [f64; 2],
+}
+
+/// Places of equal distance along a road
+pub fn stations(plan: &Plan, count: usize) -> Vec<Pose> {
+    (0..count).map(|i| plan.at(plan.length() * i as f64 / (count - 1) as f64)).collect()
+}
+
+/// What digging and filling takes at each station, for all heights
+pub fn sections(terrain: &Terrain, design: &Design, poses: &[Pose]) -> Vec<Section> {
+    poses.iter().map(|pose| Across::new(terrain, design, pose).section()).collect()
+}
+
+/// What the road does at one height, straight from the ground
+pub fn cross(terrain: &Terrain, design: &Design, pose: &Pose, z: f64) -> Cross {
+    Across::new(terrain, design, pose).cross(z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{Curve, point};
+
+    fn design() -> Design {
+        let mut d = Design::new(30, false).unwrap();
+        (d.shape.lane, d.shape.shoulder, d.shape.ditch, d.shape.cut, d.shape.fill) = (4.0, 1.0, 1.0, 1.0, 2.0);
+        d
+    }
+
+    fn straight() -> Vec<Pose> {
+        stations(&Plan::new(point(100.0, 500.0), &[], point(900.0, 500.0)).unwrap(), 21)
+    }
+
+    #[test]
+    fn areas_on_level_ground() {
+        let level = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |_| 50.0);
+        // Cut: 12 m wide at the bottom, slopes 1:1, 4 m deep. Fill: 10 m wide on top, slopes 2:1, 3 m high.
+        for (z, cut, fill) in [(46.0, 12.0 * 4.0 + 16.0, 0.0), (50.0, 0.0, 0.0), (53.0, 0.0, 10.0 * 3.0 + 18.0)] {
+            let c = cross(&level, &design(), &straight()[3], z);
+            assert!((c.areas.0 - cut).abs() < 1.0 && (c.areas.1 - fill).abs() < 1.0, "{c:?}");
+            assert!((c.reach[0] - (if z < 50.0 { 5.0 + 1.0 + 50.0 - z } else { 5.0 + 2.0 * (z - 50.0) })).abs() < 0.2);
+        }
+    }
+
+    #[test]
+    fn a_hillside_is_cut_above_and_filled_below() {
+        let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 0.3 * p.y);
+        let c = cross(&hill, &design(), &straight()[3], 150.0);
+        assert!(c.areas.0 > 3.0 && c.areas.1 > 3.0, "{c:?}");
+    }
+
+    #[test]
+    fn tables_agree_with_the_ground() {
+        let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 0.25 * p.y + 4.0 * (p.x * 0.03).sin() * (p.y * 0.05).cos());
+        let design = design();
+        let poses = straight();
+        let tables = sections(&hill, &design, &poses);
+        for lift in [-12.0, -5.0, -1.0, 0.0, 0.5, 4.0, 9.0] {
+            for (pose, table) in poses.iter().zip(&tables) {
+                let z = hill.height(pose.at) + lift;
+                let (cut, fill) = cross(&hill, &design, pose, z).areas;
+                let off = (table.cut(z).value - cut).abs().max((table.fill(z).value - fill).abs());
+                assert!(off < 0.3 + 0.01 * (cut + fill), "{lift}: {off} of {cut} {fill}");
+            }
+        }
+    }
+
+    #[test]
+    fn curves_need_more_room_inside() {
+        // A road around a hill, cut into the inside and filled on the outside
+        let cone = Terrain::new(point(0.0, 0.0), 5.0, 201, 201, |p| 200.0 - 0.3 * (p - point(500.0, 500.0)).length());
+        let curve = Curve { centre: point(500.0, 500.0), radius: 70.0, left: true, spiral: 0.0 };
+        let plan = Plan::new(point(100.0, 430.0), &[curve], point(100.0, 570.0)).unwrap();
+        let pose = plan.at(plan.length() / 2.0);
+        assert!((pose.curvature - 1.0 / 70.0).abs() < 1e-9);
+        let z = cone.height(pose.at) - 1.0;
+        let (bent, same) = (cross(&cone, &design(), &pose, z), cross(&cone, &design(), &Pose { curvature: 0.0, ..pose }, z));
+        assert!(bent.areas.0 > same.areas.0 && bent.reach[0] > same.reach[0] + 2.0, "{bent:?} {same:?}");
+        // Up to where a driver has to see, nothing is higher than 2 feet above the edge of the road.
+        let [left, right] = Side::both(&design(), pose.curvature);
+        assert!(left.clear > left.edge + 1.0 && left.rise < 0.0 && right.rise > 0.0);
+        for offset in 0..left.clear as usize {
+            assert!(left.allowed(&design(), offset as f64).1 <= LOW);
+        }
+    }
+}

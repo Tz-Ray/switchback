@@ -5,7 +5,7 @@
 //! given by the centre of its circle, its radius and the side it turns to. The straight lines are then the common tangents of
 //! neighbouring circles, and those exist for every angle.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::ops::{Add, Mul, Sub};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -139,6 +139,11 @@ impl Curve {
         (end.y - self.radius * (1.0 - turn.cos()), end.x - self.radius * turn.sin(), turn)
     }
 
+    /// By how much more than the radius the centre is away from the straight lines before and after the curve
+    pub fn shift(&self) -> f64 {
+        self.spiral().0
+    }
+
     fn sign(&self) -> f64 {
         if self.left { 1.0 } else { -1.0 }
     }
@@ -163,7 +168,14 @@ pub struct Plan {
     pub poses: Vec<Pose>,
     /// How far from the start of the road each element begins, and the length of the road
     pub stations: Vec<f64>,
+    /// How long the straight lines and the arcs are, in turn, without the spirals between them. None is below 0.
+    pub room: Vec<f64>,
+    /// The stations where each curve begins and ends, with its spirals
+    pub spans: Vec<(f64, f64)>,
 }
+
+/// No curve turns by more than this.
+const LOOP: f64 = 1.7 * PI;
 
 impl Plan {
     /// Goes from one point through all curves to another.
@@ -187,23 +199,35 @@ impl Plan {
             let along = square.sqrt();
             lines.push((way.y.atan2(way.x) - across.atan2(along), along - ahead_a - ahead_b));
         }
-        let mut plan = Plan { elements: Vec::new(), poses: vec![Pose { at: from, angle: lines[0].0, curvature: 0.0 }], stations: vec![0.0] };
+        let mut plan = Plan {
+            elements: Vec::new(),
+            poses: vec![Pose { at: from, angle: lines[0].0, curvature: 0.0 }],
+            stations: vec![0.0],
+            room: Vec::new(),
+            spans: Vec::new(),
+        };
         for (i, &(angle, length)) in lines.iter().enumerate() {
             if length < -1e-9 {
                 return Err(Misfit::ShortLine(i, -length));
             }
+            plan.room.push(length);
             plan.push(Element { length: length.max(0.0), from: 0.0, to: 0.0 });
             if let (Some(curve), Some((next, _))) = (curves.get(i), lines.get(i + 1)) {
                 let sign = curve.sign();
                 let turn = (sign * (next - angle)).rem_euclid(TAU);
+                // Nobody drives in full circles: that is a curve which should turn a little to the other side.
+                let turn = if turn > LOOP { turn - TAU } else { turn };
                 let arc = turn - 2.0 * shapes[i].2;
                 if arc < 0.0 {
                     return Err(Misfit::ShortArc(i, -arc));
                 }
+                plan.room.push(arc * curve.radius);
                 let k = sign / curve.radius;
+                let begin = plan.length();
                 plan.push(Element { length: curve.spiral, from: 0.0, to: k });
                 plan.push(Element { length: arc * curve.radius, from: k, to: k });
                 plan.push(Element { length: curve.spiral, from: k, to: 0.0 });
+                plan.spans.push((begin, plan.length()));
             }
         }
         Ok(plan)
@@ -227,6 +251,35 @@ impl Plan {
         let i = self.stations.partition_point(|s| *s <= station).clamp(1, self.elements.len()) - 1;
         self.elements[i].go(self.poses[i], station - self.stations[i])
     }
+}
+
+/// Places of equal distance, about `spacing`, along a line of points as on a map, with its corners rounded a little
+pub fn along(line: &[Point], spacing: f64) -> (Vec<Pose>, f64) {
+    let mut lengths = vec![0.0];
+    for w in line.windows(2) {
+        lengths.push(lengths[lengths.len() - 1] + (w[1] - w[0]).length());
+    }
+    let total = lengths[lengths.len() - 1];
+    let on = |s: f64| {
+        let i = lengths.partition_point(|l| *l <= s).clamp(1, line.len() - 1);
+        line[i - 1] + (line[i] - line[i - 1]) * ((s - lengths[i - 1]) / (lengths[i] - lengths[i - 1]).max(1e-9))
+    };
+    let count = (total / spacing).ceil() as usize + 1;
+    let step = total / (count - 1) as f64;
+    // Each place is the mean of what is up to 15 metres before and behind it.
+    let round = |s: f64| {
+        let far = 15.0_f64.min(s).min(total - s);
+        (-5..=5).map(|i| on(s + far * f64::from(i) / 5.0)).fold(point(0.0, 0.0), |a, b| a + b) * (1.0 / 11.0)
+    };
+    let pose = |i: usize| {
+        let s = i as f64 * step;
+        let (a, m, b) = (round((s - 12.0).max(0.0)), round(s), round((s + 12.0).min(total)));
+        let (u, v) = (m - a, b - m);
+        let turn = (u.x * v.y - u.y * v.x).atan2(u.dot(v));
+        let ends = i == 0 || i == count - 1;
+        Pose { at: m, angle: (b - a).y.atan2((b - a).x), curvature: if ends { 0.0 } else { 2.0 * turn / (u.length() + v.length()) } }
+    };
+    ((0..count).map(pose).collect(), step)
 }
 
 #[cfg(test)]
