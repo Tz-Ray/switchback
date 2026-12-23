@@ -1,0 +1,37 @@
+name: roads # lays out the roads in results/ anew
+
+on:
+  workflow_dispatch:
+    inputs:
+      options: { description: Options for switchback, default: "--searches 8 --tries 8" }
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  road:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        site: [rattlesnake, spirit]
+    env:
+      OPTIONS: ${{ inputs.options }}
+      SITE: ${{ matrix.site }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo build --release -p switchback
+      - run: |
+          read -ra options <<< "$OPTIONS"
+          target/release/switchback "sites/$SITE.json" --out "out/$SITE" "${options[@]}" | tee "$SITE.txt"
+          mv "$SITE.txt" "out/$SITE/result.txt"
+      - run: python3 tools/verify.py "sites/$SITE.json" "out/$SITE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "${{ matrix.site }}", path: out }
