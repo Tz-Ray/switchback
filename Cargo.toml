@@ -17,3 +17,10 @@ lto = "thin"
 
 [profile.dev]
 opt-level = 1
+
+[profile.wasm]
+inherits = "release"
+opt-level = 3
+debug = false
+lto = "fat"
+strip = true

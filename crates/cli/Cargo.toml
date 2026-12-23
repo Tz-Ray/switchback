@@ -7,9 +7,8 @@ publish.workspace = true
 description = "Lays out a road over real terrain"
 
 [dependencies]
+job = { path = "../job" }
 road = { path = "../road" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 [lints]
 workspace = true

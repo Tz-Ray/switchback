@@ -1,7 +1,6 @@
 //! Writes a road as LandXML 1.2, which programs for road design read. docs/research.md, section 3, says what they expect.
 
 use crate::check::Finished;
-use crate::corridor::Side;
 use crate::plan::{Element, Point, Pose};
 use std::fmt::Write;
 
@@ -83,16 +82,8 @@ fn surface(out: &mut String, f: &Finished) -> std::fmt::Result {
     writeln!(out, r#"    <Surface name="finished" desc="middle and edges of the road, and where its slopes meet the ground">"#)?;
     writeln!(out, r#"      <Definition surfType="TIN">"#)?;
     writeln!(out, "        <Pnts>")?;
-    for (i, (pose, z)) in f.poses.iter().zip(&f.heights).enumerate() {
-        let left = Point::direction(pose.angle).left();
-        let [a, b] = Side::both(&f.road.design, pose);
-        let reach = f.crosses[i].reach;
-        let toe = |side: usize, sign: f64| {
-            let p = pose.at + left * (sign * reach[side].max([a.edge, b.edge][side] + 0.01));
-            (p, f.terrain.height(p))
-        };
-        let points = [toe(0, 1.0), (pose.at + left * a.edge, z + a.rise), (pose.at, *z), (pose.at + left * -b.edge, z + b.rise), toe(1, -1.0)];
-        for (j, (p, height)) in points.iter().enumerate() {
+    for i in 0..f.poses.len() {
+        for (j, (p, height)) in f.across(i).iter().enumerate() {
             writeln!(out, r#"          <P id="{}">{:.3} {:.3} {height:.3}</P>"#, 5 * i + j + 1, p.y, p.x)?;
         }
     }

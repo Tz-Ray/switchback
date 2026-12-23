@@ -1,0 +1,15 @@
+[package]
+name = "job"
+description = "The whole way from two places on a map to a finished road"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+road = { path = "../road" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

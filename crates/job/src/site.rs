@@ -3,7 +3,6 @@
 use road::plan::{Point, point};
 use road::terrain::Terrain;
 use serde::Deserialize;
-use std::path::Path;
 
 #[derive(Deserialize)]
 pub struct Site {
@@ -22,12 +21,11 @@ pub struct Site {
 }
 
 impl Site {
-    pub fn read(path: &Path) -> Result<(Site, Terrain), String> {
-        let bytes = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-        let site: Site = serde_json::from_slice(&bytes(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
-        let packed = bytes(&path.with_extension("bin"))?;
+    /// From the description and the heights
+    pub fn read(about: &[u8], packed: &[u8]) -> Result<(Site, Terrain), String> {
+        let site: Site = serde_json::from_slice(about).map_err(|e| e.to_string())?;
         if packed.len() != 2 * site.columns * site.rows || site.road.len() < 2 {
-            return Err(format!("{}: the heights do not fit, or there is no road", path.display()));
+            return Err("the heights do not fit, or there is no road".into());
         }
         let height = |b: &[u8]| (site.lowest + site.unit * f64::from(u16::from_le_bytes([b[0], b[1]]))) as f32;
         let terrain = Terrain {

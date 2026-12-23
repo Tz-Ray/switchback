@@ -56,6 +56,20 @@ impl<'a> Finished<'a> {
         Finished { road, terrain, step, poses, heights, crosses }
     }
 
+    /// Where the road is at a station, from the left to the right: where the slope meets the ground, the edge, the middle, the other edge and
+    /// the other slope
+    pub fn across(&self, i: usize) -> [(Point, f64); 5] {
+        let (pose, z) = (&self.poses[i], self.heights[i]);
+        let left = Point::direction(pose.angle).left();
+        let [a, b] = Side::both(&self.road.design, pose);
+        let reach = self.crosses[i].reach;
+        let toe = |side: usize, sign: f64| {
+            let p = pose.at + left * (sign * reach[side].max([a.edge, b.edge][side] + 0.01));
+            (p, self.terrain.height(p))
+        };
+        [toe(0, 1.0), (pose.at + left * a.edge, z + a.rise), (pose.at, z), (pose.at + left * -b.edge, z + b.rise), toe(1, -1.0)]
+    }
+
     /// How high the finished ground is at a place that lies beside the stations `from` to `to`
     fn ground(&self, p: Point, from: usize, to: usize) -> f64 {
         let near = |i: &usize| (self.poses[*i].at - p).dot(self.poses[*i].at - p);
