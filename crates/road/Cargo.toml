@@ -1,0 +1,10 @@
+[package]
+name = "road"
+description = "Lays out a road over terrain by the rules of road design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
