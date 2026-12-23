@@ -1,18 +1,19 @@
 //! The whole way from two places on a map to a finished road: find some lines, move the curves of the best ones until nothing helps any more,
 //! and give each a profile that can be built. The command line and the web page both do it with this.
 
+pub mod page;
 mod report;
 mod site;
 
-pub use report::{Report, report};
+pub use report::{Report, read_curves, report};
 pub use site::Site;
 
-use road::check::{Finding, Finished, Road};
+use road::check::{Finding, Finished, Road, SPACING};
 use road::corridor::{Ends, cross, sections};
 use road::design::Design;
-use road::grades::{Rules, build};
+use road::grades::{Grades, Rules, build, polish};
 use road::layout::{Layout, Refiner, Task};
-use road::plan::{Curve, Point, Pose, along};
+use road::plan::{Curve, Plan, Point, Pose, along};
 use road::profile::{Prices, Profile};
 use road::search::{Search, fit};
 use road::terrain::Terrain;
@@ -21,9 +22,10 @@ use road::terrain::Terrain;
 pub const PRICES: Prices = Prices { cut: 26.0, fill: 6.5, borrow: 26.0, waste: 10.5, haul: 0.004, yields: 0.92 };
 /// In dollars per metre of road
 pub const PAVING: f64 = 800.0;
-/// The distance between stations, first while the line is moved and then for the final profile
+/// The distance between stations: while the line is moved, while the profile is found, and at last the same as when the road is checked
 const COARSE: f64 = 20.0;
-const FINE: f64 = 10.0;
+const MIDDLE: f64 = 10.0;
+const FINE: f64 = SPACING;
 /// While a road is still being improved, breaking a rule by a metre costs as much as so many metres of road.
 const FINES: [f64; 3] = [150.0, 500.0, 1500.0];
 /// How searches can differ: how directly they head for the end, and which part of the allowed grade they use
@@ -89,7 +91,10 @@ pub fn find(task: &Task, way: usize, lines: usize, tell: &dyn Fn(News)) -> Vec<(
 /// Moves the curves until that no longer helps, while broken rules become dearer and dearer.
 pub fn refine(task: &Task, curves: Vec<Curve>, tell: &dyn Fn(News)) -> Option<Vec<Curve>> {
     let careful = careful(task);
-    let mut r = Refiner::new(&careful, &fit(&careful, curves)?, COARSE, FINES[0] * task.paving).ok()?;
+    // Curves that nearly fit together are moved until they do. Those of an earlier road do already.
+    let fits = Plan::new(task.from, &curves, task.to).is_ok_and(|plan| plan.room.iter().all(|r| *r > 0.5));
+    let curves = if fits { curves } else { fit(&careful, curves)? };
+    let mut r = Refiner::new(&careful, &curves, COARSE, FINES[0] * task.paving).ok()?;
     for fine in FINES {
         r.stricter(fine * task.paving);
         tell(News::Stricter(&r.best));
@@ -106,6 +111,9 @@ pub fn refine(task: &Task, curves: Vec<Curve>, tell: &dyn Fn(News)) -> Option<Ve
             }
             tell(News::Better(&r.best));
         }
+        if r.best.profile.over < 1e-6 {
+            break; // Where nothing is broken, dearer fines change nothing.
+        }
     }
     tell(News::Stricter(&r.best));
     Some(r.best.curves)
@@ -113,26 +121,37 @@ pub fn refine(task: &Task, curves: Vec<Curve>, tell: &dyn Fn(News)) -> Option<Ve
 
 /// Finds the profile for these curves, first the best of all and then one of grades and parabolas, and checks the road.
 pub fn finish(task: &Task, curves: &[Curve], tell: &dyn Fn(News)) -> Option<Built> {
-    let Ok(layout) = task.lay(curves, FINE, 1e-6, f64::INFINITY) else {
-        tell(News::GivenUp("no profile obeys all rules"));
-        return None;
-    };
     let d = &task.design;
-    let sections = sections(task.terrain, d, &layout.poses, task.ends);
-    let limits = task.limits(&layout.poses, &sections);
-    let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
     let rules = Rules { grade: d.grade, crest: d.crest, sag: d.sag, shortest: d.shortest, worth: 6.0 * task.paving };
-    let Some(grades) = build(&problem, rules, &layout.profile.heights, 1e9) else {
-        tell(News::GivenUp("no profile of grades and parabolas obeys all rules"));
-        return None;
-    };
-    // What it costs is measured on the ground itself, not in the tables that the search for the profile uses.
-    let earthworks = problem.cost_of(&areas(task, &layout.poses, &grades.heights(sections.len())));
-    let road = Road { design: d.clone(), plan: layout.plan.clone(), grades };
-    let findings = Finished::new(&road, task.terrain).check();
-    let built = Built { findings, road, layout, earthworks };
-    tell(News::Finished(&built));
-    Some(built)
+    // Which curves the profile gets is found out with fewer stations. Then they are moved to where they are best with all of them.
+    let mut grades: Option<Grades> = None;
+    for spacing in [MIDDLE, FINE] {
+        // If no profile obeys all rules, there is one that breaks them a little, and the check says so.
+        let lay = |fine: f64| task.lay(curves, spacing, 1e-6, fine);
+        let Ok(layout) = lay(f64::INFINITY).or_else(|_| lay(10.0 * FINES[2] * task.paving)) else { break };
+        let sections = sections(task.terrain, d, &layout.poses, task.ends);
+        let limits = task.limits(&layout.poses, &sections);
+        let problem = task.problem(layout.step, &sections, &limits, &layout.pairs);
+        let Some(found) = (match &grades {
+            None => build(&problem, rules, &layout.profile.heights, 1e9),
+            Some(rough) => polish(&problem, rules, rough, 1e9),
+        }) else {
+            break;
+        };
+        if spacing > FINE {
+            grades = Some(found);
+            continue;
+        }
+        // What it costs is measured on the ground itself, not in the tables that the search for the profile uses.
+        let earthworks = problem.cost_of(&areas(task, &layout.poses, &found.heights(sections.len())));
+        let road = Road { design: d.clone(), plan: layout.plan.clone(), grades: found };
+        let findings = Finished::new(&road, task.terrain).check();
+        let built = Built { findings, road, layout, earthworks };
+        tell(News::Finished(&built));
+        return Some(built);
+    }
+    tell(News::GivenUp("found no profile"));
+    None
 }
 
 /// Cut and fill at each station, straight from the ground

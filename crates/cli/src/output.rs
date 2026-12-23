@@ -1,6 +1,6 @@
 //! Says what came out, and writes it down.
 
-use job::{Built, Site, Today, report};
+use job::{Built, Site, Today, page, report};
 use road::check::Finished;
 use road::landxml::{self, About};
 use road::layout::Task;
@@ -74,10 +74,13 @@ pub fn show(site: &Site, task: &Task, best: &Built, out: Option<&Path>) -> Resul
     let (date, time) = now();
     let xml = landxml::write(&Finished::new(road, task.terrain), &About { name: &site.title, epsg: site.epsg, date: &date, time: &time });
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    for (name, text) in [("road.json", report.all.to_string()), ("road.xml", xml)] {
+    let road = page::finished(site, task, &date, best).to_string();
+    let line = today.as_ref().map_or("null".into(), |t| page::today(task, t).to_string());
+    let page = format!("[{road},{line}]");
+    for (name, text) in [("road.json", report.all.to_string()), ("road.xml", xml), ("page.json", page)] {
         let path = folder.join(name);
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    println!("\nWritten to {}: road.xml for programs that read LandXML, and road.json with the proof", folder.display());
+    println!("\nWritten to {}: road.xml for programs that read LandXML, road.json with the proof, and page.json for the web page", folder.display());
     Ok(())
 }

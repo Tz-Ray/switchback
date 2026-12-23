@@ -4,6 +4,7 @@ use crate::{Built, Site, Today, areas};
 use road::check::Finished;
 use road::corridor::sections;
 use road::layout::Task;
+use road::plan::{Curve, point};
 use serde_json::{Value, json};
 
 pub struct Report {
@@ -17,6 +18,24 @@ pub struct Report {
     /// The part of the road where one could overtake
     pub overtaking: f64,
     pub all: Value,
+}
+
+/// The curves of a road in the form that `report` gives them
+pub fn read_curves(text: &[u8]) -> Result<Vec<Curve>, String> {
+    #[derive(serde::Deserialize)]
+    struct One {
+        centre: [f64; 2],
+        radius: f64,
+        left: bool,
+        spiral: f64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Road {
+        curves: Vec<One>,
+    }
+    let road: Road = serde_json::from_slice(text).map_err(|e| e.to_string())?;
+    let curve = |c: &One| Curve { centre: point(c.centre[0], c.centre[1]), radius: c.radius, left: c.left, spiral: c.spiral };
+    Ok(road.curves.iter().map(curve).collect())
 }
 
 fn round(values: &[f64], digits: i32) -> Vec<f64> {

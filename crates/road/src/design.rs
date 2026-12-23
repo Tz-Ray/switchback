@@ -51,20 +51,17 @@ pub fn sight(speed: u32, grade: f64) -> f64 {
     1.47 * v * 2.5 + v * v / (30.0 * (11.2 / 32.2 + grade))
 }
 
+/// The row for a speed in tables that go from 25 to 60 mph in steps of 5
+pub fn of_speed(speed: u32) -> usize {
+    speed.clamp(25, 60).div_ceil(5) as usize - 5
+}
+
 /// How much a curve must be banked by method 5 of AASHTO's Green Book, which the tables of most states follow. `radius` in metres, and `most`
 /// and the result as ratios. Below 1.5 % a road with a crown is good enough, and up to 2 % both sides lean by 2 %.
 pub fn method_5(speed: u32, radius: f64, most: f64) -> f64 {
     // The friction that is counted on, and how fast cars drive on average
-    let (friction, running) = match speed {
-        ..=25 => (0.23, 24.0),
-        ..=30 => (0.20, 28.0),
-        ..=35 => (0.18, 32.0),
-        ..=40 => (0.16, 36.0),
-        ..=45 => (0.15, 40.0),
-        ..=50 => (0.14, 44.0),
-        ..=55 => (0.13, 48.0),
-        _ => (0.12, 52.0),
-    };
+    const EACH: [(f64, f64); 8] = [(0.23, 24.0), (0.20, 28.0), (0.18, 32.0), (0.16, 36.0), (0.15, 40.0), (0.14, 44.0), (0.13, 48.0), (0.12, 52.0)];
+    let (friction, running) = EACH[of_speed(speed)];
     let v = f64::from(speed);
     let bend = FOOT / radius;
     let (sharpest, corner) = (15.0 * (most + friction) / (v * v), 15.0 * most / (running * running));

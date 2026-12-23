@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>switchback</title>
+<meta name="description" content="Lay out a mountain road by the design manual, watch it get cheaper, and drive it.">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<main id="stage">
+    <canvas id="map" tabindex="0" aria-label="Map with the road. Drag to move it, right-drag or Shift-drag to turn it, scroll to come closer. Arrow keys move, plus and minus zoom."></canvas>
+    <button class="pin" id="from" type="button" aria-label="Start of the road. Drag it, or move it with the arrow keys."><span><b>A</b></span></button>
+    <button class="pin" id="to" type="button" aria-label="End of the road. Drag it, or move it with the arrow keys."><span><b>B</b></span></button>
+    <div id="dot" hidden></div>
+    <div id="signs" hidden>
+        <ul id="sign-list"></ul>
+        <div class="row">
+            <button id="pause" type="button">Pause</button>
+            <button id="faster" type="button">Faster</button>
+            <button id="leave" type="button">Back to the map</button>
+        </div>
+    </div>
+</main>
+<aside id="panel">
+    <header>
+        <h1>switchback</h1>
+        <p>Lays out mountain roads: by the design manual, as cheaply as it can, and with a proof for the heights.</p>
+    </header>
+    <form id="ask">
+        <label>Where <select id="site"></select></label>
+        <label>Design speed <select id="speed"></select></label>
+        <button id="go" type="submit" class="main">Lay out a road</button>
+        <button id="stop" type="button" hidden>Stop</button>
+        <p id="hint">Drag A and B to where the road should begin and end. <button id="reset" type="button" class="link" hidden>Back to the finished road</button></p>
+    </form>
+    <p id="status" role="status"></p>
+    <ol id="crews" hidden></ol>
+    <section id="result" hidden>
+        <div class="total"><strong id="total"></strong><span id="shape"></span></div>
+        <table id="compare">
+            <thead><tr><th scope="col"></th><th scope="col">Length</th><th scope="col">Million $</th></tr></thead>
+            <tbody></tbody>
+        </table>
+        <p id="proof"></p>
+        <div class="row">
+            <button id="drive" type="button" class="main">Drive it</button>
+            <button id="xml" type="button">LandXML</button>
+        </div>
+        <details>
+            <summary id="rules"></summary>
+            <ul id="findings"></ul>
+        </details>
+        <details>
+            <summary>Earthworks in numbers</summary>
+            <dl id="volumes"></dl>
+        </details>
+    </section>
+    <footer>
+        <p>A study, not a design: it knows the ground's shape but not what it is made of, who owns it, or where water runs. Prices are assumptions. Heights: U.S. Geological Survey, 3DEP; roads: U.S. Census Bureau, TIGER/Line.</p>
+    </footer>
+</aside>
+<section id="side" aria-label="The road seen from the side">
+    <div class="legend"><span class="key road">road</span><span class="key ground">ground</span><span class="key cut">cut</span><span class="key fill">fill</span></div>
+    <canvas id="profile" tabindex="0" aria-label="Heights along the road. Arrow keys move the marker."></canvas>
+</section>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

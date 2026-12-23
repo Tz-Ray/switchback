@@ -466,10 +466,9 @@ fn first(problem: &Problem, rules: &Rules, ideal: &[f64]) -> Grades {
     Grades { start: problem.start, length, slopes, vertices }
 }
 
-/// Finds a profile of grades and parabolas that is close to `ideal`, or `None` if the rules cannot be obeyed. `fine`: what it costs to break a
-/// grade by 1, only while it searches
+/// Finds a profile of grades and parabolas that is close to `ideal`. `fine`: what it costs to break a grade by 1. If no such profile obeys all
+/// rules, this is one that breaks them as little as is worth it. `None` only if the numbers fail.
 pub fn build(problem: &Problem, rules: Rules, ideal: &[f64], fine: f64) -> Option<Grades> {
-    let length = problem.step * (ideal.len() - 1) as f64;
     let search = Search { problem, rules, fine };
     let mut best = search.improve(search.settle(&first(problem, &rules, ideal))?, 20);
     // Adds one curve after the other as long as each saves enough, and then leaves out those that no longer do.
@@ -485,14 +484,24 @@ pub fn build(problem: &Problem, rules: Rules, ideal: &[f64], fine: f64) -> Optio
             }
         }
     }
-    best = search.improve(best, 40);
-    // At last, exactly
-    let last = Search { fine: f64::INFINITY, ..search }.near(&best.grades, 0.0, 1e-4)?;
-    let obeys = last.slopes.iter().all(|s| s.abs() <= rules.grade + 1e-9)
-        && last.vertices.iter().zip(last.slopes.windows(2)).all(|(v, s)| sharp(&rules, v, s[1] - s[0]) <= 1e-9)
-        && (last.height(length) - problem.end).abs() < 1e-6
-        && problem.pairs.iter().all(|p| p.apart(&last.heights(ideal.len())) <= p.limit + 1e-6);
-    obeys.then_some(last)
+    polish(problem, rules, &best.grades, fine)
+}
+
+/// Moves the curves of a profile to where they are best, and then finds the grades that obey all rules exactly, if there are any. The problem may
+/// have other stations than the one that the profile was made for.
+pub fn polish(problem: &Problem, rules: Rules, grades: &Grades, fine: f64) -> Option<Grades> {
+    let search = Search { problem, rules, fine };
+    let best = search.improve(search.settle(grades)?, 40).grades;
+    let obeys = |g: &Grades| {
+        let heights = g.heights(problem.sections.len());
+        g.slopes.iter().all(|s| s.abs() <= rules.grade + 1e-9)
+            && g.vertices.iter().zip(g.slopes.windows(2)).all(|(v, s)| sharp(&rules, v, s[1] - s[0]) <= 1e-9)
+            && (g.height(g.length) - problem.end).abs() < 1e-6
+            && problem.pairs.iter().all(|p| p.apart(&heights) <= p.limit + 1e-6)
+            && outside(problem, &heights) < 1e-6
+    };
+    let exact = Search { fine: f64::INFINITY, ..search }.near(&best, 0.0, 1e-4).filter(obeys);
+    Some(exact.unwrap_or(best))
 }
 
 #[cfg(test)]

@@ -1,15 +1,12 @@
 //! Lays out roads for a web page. The page puts questions into memory as JSON and calls the functions at the end of this file. They take a
 //! while, so each runs in a worker of its own, and tells the page about every step while it goes on.
 
-use job::{Built, News, Site, Today, find, finish, refine, report, task};
-use road::check::Finished;
-use road::landxml::{self, About};
-use road::layout::{Layout, Task};
+use job::page::{message, today};
+use job::{News, Site, Today, find, finish, refine, task};
 use road::plan::{Curve, point};
 use road::terrain::Terrain;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::sync::OnceLock;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 struct Ask {
@@ -28,54 +25,6 @@ struct Ask {
     date: String,
 }
 
-fn curves(l: &Layout) -> Vec<[f64; 5]> {
-    l.curves.iter().map(|c| [c.centre.x, c.centre.y, c.radius, if c.left { 1.0 } else { 0.0 }, c.spiral]).collect()
-}
-
-fn tenth(x: f64) -> f64 {
-    (10.0 * x).round() / 10.0
-}
-
-fn line(l: &Layout) -> Value {
-    let places: Vec<f64> = l.poses.iter().zip(&l.profile.heights).flat_map(|(p, z)| [tenth(p.at.x), tenth(p.at.y), tenth(*z)]).collect();
-    json!({ "line": places, "length": l.plan.length(), "cost": l.cost, "total": l.total(), "over": l.profile.over, "count": l.curves.len() })
-}
-
-fn with(mut value: Value, what: &str, more: impl Into<Value>) -> Value {
-    value[what] = more.into();
-    value
-}
-
-/// What the page is told, if anything
-fn message(site: &Site, task: &Task, date: &str, news: &News) -> Option<Value> {
-    Some(match news {
-        News::Found(l, looked) => with(with(with(line(l), "curves", curves(l)), "looked", *looked), "what", "found"),
-        News::Better(l) => with(line(l), "what", "better"),
-        News::Stricter(l) => with(line(l), "what", "stricter"),
-        News::Finished(built) => finished(site, task, date, built),
-        News::GivenUp(why) => json!({ "what": "given up", "why": why }),
-    })
-}
-
-fn finished(site: &Site, task: &Task, date: &str, built: &Built) -> Value {
-    let f = Finished::new(&built.road, task.terrain);
-    // For each station: five places across the road, from the left to the right
-    let across = (0..f.poses.len()).flat_map(|i| f.across(i)).flat_map(|(p, z)| [p.x, p.y, z].map(|v| (100.0 * v).round() / 100.0));
-    let banks = f.poses.iter().map(|p| [p.angle, p.curvature, built.road.design.banked(p.curvature)]);
-    let xml = landxml::write(&f, &About { name: &site.title, epsg: site.epsg, date, time: "00:00:00" });
-    json!({
-        "what": "finished",
-        "broken": built.broken(),
-        "report": report(site, task, built, None).all,
-        "across": across.collect::<Vec<f64>>(),
-        "banks": banks.collect::<Vec<_>>(),
-        "heights": f.heights,
-        "step": f.step,
-        "ground": f.poses.iter().map(|p| tenth(task.terrain.height(p.at))).collect::<Vec<_>>(),
-        "xml": xml,
-    })
-}
-
 /// Answers a question and tells everything on the way.
 pub fn answer(site: &Site, terrain: &Terrain, question: &[u8], tell: &dyn Fn(&Value)) -> Result<(), String> {
     let ask: Ask = serde_json::from_slice(question).map_err(|e| e.to_string())?;
@@ -84,11 +33,7 @@ pub fn answer(site: &Site, terrain: &Terrain, question: &[u8], tell: &dyn Fn(&Va
         return Err("both ends have to be on the map".into());
     }
     let task = task(site, terrain, from, to, ask.speed).ok_or("there are no rules for this speed")?;
-    let news = |news: News| {
-        if let Some(message) = message(site, &task, &ask.date, &news) {
-            tell(&message);
-        }
-    };
+    let news = |news: News| tell(&message(site, &task, &ask.date, &news));
     if ask.lines > 0 {
         find(&task, ask.way, ask.lines, &news);
     } else if !ask.curves.is_empty() {
@@ -98,19 +43,18 @@ pub fn answer(site: &Site, terrain: &Terrain, question: &[u8], tell: &dyn Fn(&Va
             None => news(News::GivenUp("the curves do not fit together")),
         }
     } else if let Some(t) = Today::new(&task, &site.road()) {
-        let total = task.paving * t.length() + t.earthworks;
-        let heights: Vec<f64> = t.profile.heights.iter().map(|z| tenth(*z)).collect();
-        let line: Vec<f64> = t.poses.iter().zip(&heights).flat_map(|(p, z)| [tenth(p.at.x), tenth(p.at.y), *z]).collect();
-        tell(&json!({ "what": "today", "total": total, "length": t.length(), "sharpest": t.sharpest(), "over": t.profile.over, "line": line }));
+        tell(&today(&task, &t));
     }
     Ok(())
 }
 
-static MAP: OnceLock<(Site, Terrain)> = OnceLock::new();
-
 #[cfg(target_arch = "wasm32")]
 mod page {
     use super::*;
+    use serde_json::json;
+    use std::sync::OnceLock;
+
+    static MAP: OnceLock<(Site, Terrain)> = OnceLock::new();
 
     #[link(wasm_import_module = "page")]
     unsafe extern "C" {
@@ -171,6 +115,7 @@ mod page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::cell::RefCell;
 
     #[test]

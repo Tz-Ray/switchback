@@ -209,13 +209,19 @@ impl Band {
     }
 }
 
+struct Far {
+    terms: [(usize, f64); 4],
+    /// What it would do alone
+    alone: Vec<f64>,
+}
+
 /// Heights and earth prices of all stations are the unknowns, in turn. The first and the last height stay.
 #[derive(Default)]
 struct Free {
     band: Band,
     /// Rules between stations that are far apart do not fit into the band. They change the solution by a mix of a few others (Woodbury's
-    /// formula). For each: its terms, and what it would do alone
-    far: Vec<([(usize, f64); 4], Vec<f64>)>,
+    /// formula).
+    far: Vec<Far>,
     /// How much of each, as a decomposed matrix
     mix: Vec<Vec<f64>>,
 }
@@ -243,7 +249,7 @@ impl System for Free {
                 terms.iter_mut().zip(rule.terms()).for_each(|(t, (i, f))| *t = (2 * i, f));
                 // The first and the last height stay.
                 terms.iter_mut().filter(|t| t.0 == 0 || t.0 == 2 * n - 2).for_each(|t| t.1 = 0.0);
-                self.far.push((terms, Vec::new()));
+                self.far.push(Far { terms, alone: Vec::new() });
                 softs.push(1.0 / stiff);
                 continue;
             }
@@ -256,13 +262,13 @@ impl System for Free {
         self.band.fix(0);
         self.band.fix(2 * n - 2);
         self.band.eliminate();
-        for (terms, alone) in &mut self.far {
+        for Far { terms, alone } in &mut self.far {
             let mut right = vec![0.0; 2 * n];
             terms.iter().for_each(|(i, f)| right[*i] += f);
             *alone = self.band.solve(right);
         }
-        let row = |(i, (terms, _)): (usize, &([(usize, f64); 4], Vec<f64>))| {
-            let mut row: Vec<f64> = self.far.iter().map(|(_, alone)| Free::along(terms, alone)).collect();
+        let row = |(i, one): (usize, &Far)| {
+            let mut row: Vec<f64> = self.far.iter().map(|other| Free::along(&one.terms, &other.alone)).collect();
             row[i] += softs[i];
             row
         };
@@ -278,9 +284,9 @@ impl System for Free {
         let last = unknowns.len() - 2;
         (unknowns[0], unknowns[last]) = (0.0, 0.0);
         let mut all = self.band.solve(unknowns);
-        let mut parts: Vec<f64> = self.far.iter().map(|(terms, _)| Free::along(terms, &all)).collect();
+        let mut parts: Vec<f64> = self.far.iter().map(|one| Free::along(&one.terms, &all)).collect();
         divide(&self.mix, &mut parts);
-        for ((_, alone), part) in self.far.iter().zip(parts) {
+        for (Far { alone, .. }, part) in self.far.iter().zip(parts) {
             all.iter_mut().zip(alone).for_each(|(a, f)| *a -= part * f);
         }
         all
@@ -525,10 +531,10 @@ impl Problem<'_> {
             rules.push(Rule::new(&[(2 * i, -1.0), (2 * i + 2, 1.0)], h * l.rise).or_pay(fine));
             rules.push(Rule::new(&[(2 * i, 1.0), (2 * i + 2, -1.0)], h * l.fall).or_pay(fine));
         }
-        for i in 1..n - 1 {
+        for (i, l) in self.limits.iter().enumerate().take(n - 1).skip(1) {
             let bend = |sign: f64| [(2 * i - 2, sign), (2 * i, -2.0 * sign), (2 * i + 2, sign)];
-            rules.push(Rule::new(&bend(-1.0), h * h * self.limits[i].crest).or_pay(fine));
-            rules.push(Rule::new(&bend(1.0), h * h * self.limits[i].sag).or_pay(fine));
+            rules.push(Rule::new(&bend(-1.0), h * h * l.crest).or_pay(fine));
+            rules.push(Rule::new(&bend(1.0), h * h * l.sag).or_pay(fine));
         }
         for pair in self.pairs {
             for sign in [1.0, -1.0] {

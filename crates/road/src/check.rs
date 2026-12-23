@@ -1,7 +1,7 @@
 //! Checks a finished road against the design manual, from its shape alone: nothing here knows how the road was found.
 
 use crate::corridor::{Cross, Side, cross};
-use crate::design::{Design, FOOT, method_5};
+use crate::design::{Design, FOOT, method_5, of_speed};
 use crate::grades::Grades;
 use crate::plan::{Plan, Point, Pose};
 use crate::terrain::Terrain;
@@ -34,7 +34,7 @@ const EYE: f64 = 3.5 * FOOT;
 const THING: f64 = 2.0 * FOOT;
 
 /// Stations are looked at so far apart, or a little less.
-const SPACING: f64 = 5.0;
+pub const SPACING: f64 = 5.0;
 
 /// The road with its slopes, as it lies in the ground
 pub struct Finished<'a> {
@@ -262,17 +262,7 @@ impl<'a> Finished<'a> {
 
 /// How far one must see to overtake (WSDOT Exhibit 1260-10), in metres
 pub fn passing(speed: u32) -> f64 {
-    let feet = match speed {
-        ..=25 => 450.0,
-        ..=30 => 500.0,
-        ..=35 => 550.0,
-        ..=40 => 600.0,
-        ..=45 => 700.0,
-        ..=50 => 800.0,
-        ..=55 => 900.0,
-        _ => 1000.0,
-    };
-    feet * FOOT
+    FOOT * [450.0, 500.0, 550.0, 600.0, 700.0, 800.0, 900.0, 1000.0][of_speed(speed)]
 }
 
 #[cfg(test)]
