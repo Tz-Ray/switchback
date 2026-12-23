@@ -95,7 +95,7 @@ impl Pair {
         (heights[self.b] + self.part * (heights[self.b + 1] - heights[self.b]) - heights[self.a]).abs()
     }
 
-    fn terms(&self, sign: f64) -> [(usize, f64); 3] {
+    pub fn terms(&self, sign: f64) -> [(usize, f64); 3] {
         [(self.a, -sign), (self.b, sign * (1.0 - self.part)), (self.b + 1, sign * self.part)]
     }
 }
@@ -225,10 +225,9 @@ impl System for Free {
             self.band.add(2 * i + 1, 2 * i + 1, *ee);
         }
         for (rule, stiff) in rules.iter().zip(stiff) {
-            let places = || rule.terms().map(|t| t.0);
-            if places().max() > places().min().map(|i| i + 4) {
+            if rule.of_heights {
                 let mut terms = [(0, 0.0); 4];
-                terms.iter_mut().zip(rule.terms()).for_each(|(t, r)| *t = r);
+                terms.iter_mut().zip(rule.terms()).for_each(|(t, (i, f))| *t = (2 * i, f));
                 // The first and the last height stay.
                 terms.iter_mut().filter(|t| t.0 == 0 || t.0 == 2 * n - 2).for_each(|t| t.1 = 0.0);
                 self.far.push((terms, Vec::new()));
@@ -510,7 +509,7 @@ impl Problem<'_> {
         }
         for pair in self.pairs {
             for sign in [1.0, -1.0] {
-                rules.push(Rule::new(&pair.terms(sign).map(|(i, f)| (2 * i, f)), pair.limit).or_pay(fine));
+                rules.push(Rule::of_heights(&pair.terms(sign), pair.limit).or_pay(fine));
             }
         }
         rules.extend(self.prices.rules(n, h, |i| 2 * i + 1));
@@ -560,8 +559,7 @@ impl Problem<'_> {
             let heights = inside.heights();
             let cost = self.cost(&heights);
             if inside.excess() < 1e-7 && (inside.gap() < 20.0 * tolerance * cost.abs() || round == ROUNDS) {
-                let fined = inside.rules.iter().map(|r| r.fined(&inside.at));
-                let (over, fine) = fined.fold((0.0, 0.0), |sum, f| (sum.0 + f.0, sum.1 + f.1));
+                let (over, fine) = inside.fined();
                 let certificate = self.certificate(&inside.at, &inside.rules);
                 let bound = self.bound(&certificate);
                 let done = cost + fine - bound <= tolerance * cost.abs();

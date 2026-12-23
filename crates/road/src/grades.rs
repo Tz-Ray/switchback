@@ -128,6 +128,15 @@ impl System for Tangent {
         let mut beside = vec![0.0; n - 1];
         self.matrix = vec![vec![0.0; m]; m];
         for (rule, stiff) in rules.iter().zip(stiff) {
+            if rule.of_heights {
+                let mut row = vec![0.0; m];
+                rule.terms().for_each(|(i, f)| row.iter_mut().zip(&self.slopes[i]).for_each(|(r, s)| *r += f * s));
+                for i in 0..m {
+                    let factor = row[i] * stiff;
+                    self.matrix[i][..=i].iter_mut().zip(&row).for_each(|(sum, r)| *sum += factor * r);
+                }
+                continue;
+            }
             for (i, a) in rule.terms() {
                 for (j, b) in rule.terms().filter(|(j, _)| *j <= i) {
                     let value = a * b * stiff;
@@ -211,7 +220,7 @@ impl Search<'_> {
         let steep: f64 = grades.slopes.iter().map(|s| (s.abs() - r.grade).max(0.0)).sum();
         let sharp: f64 = grades.vertices.iter().zip(grades.slopes.windows(2)).map(|(v, s)| sharp(r, v, s[1] - s[0])).sum();
         let miss = grades.height(grades.length) - self.problem.end;
-        // Legs that lie too high above each other. The steps do not know about this, so it only says which of them are good.
+        // Legs that lie too high above each other
         let heights = grades.heights(self.problem.sections.len());
         let over: f64 = self.problem.pairs.iter().map(|p| (p.apart(&heights) - p.limit).max(0.0)).sum();
         Found { grades, cost, fine: self.fine * (steep + sharp + (miss.abs() + over) / 100.0) }
@@ -277,6 +286,11 @@ impl Search<'_> {
             }
             if j + 1 == m {
                 rules.push(Rule::new(&[(place(j), 1.0), (length(j), 0.5)], from.length - v.station - 0.5 * v.length));
+            }
+        }
+        for pair in p.pairs {
+            for sign in [1.0, -1.0] {
+                rules.push(Rule::of_heights(&pair.terms(sign), pair.limit).or_pay(self.fine / 100.0));
             }
         }
         rules.extend(p.prices.rules(n, step, |i| count + i));
@@ -466,14 +480,15 @@ pub fn build(problem: &Problem, rules: Rules, ideal: &[f64], fine: f64) -> Optio
     let last = Search { fine: f64::INFINITY, ..search }.near(&best.grades, 0.0, 1e-4)?;
     let obeys = last.slopes.iter().all(|s| s.abs() <= rules.grade + 1e-9)
         && last.vertices.iter().zip(last.slopes.windows(2)).all(|(v, s)| sharp(&rules, v, s[1] - s[0]) <= 1e-9)
-        && (last.height(length) - problem.end).abs() < 1e-6;
+        && (last.height(length) - problem.end).abs() < 1e-6
+        && problem.pairs.iter().all(|p| p.apart(&last.heights(ideal.len())) <= p.limit + 1e-6);
     obeys.then_some(last)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::{Limits, Prices};
+    use crate::profile::{Limits, Pair, Prices};
     use crate::section::Section;
     use crate::section::tests::level;
 
@@ -500,6 +515,26 @@ mod tests {
                 assert!((v.below(station).2 - (moved(0.0, 1e-4) - moved(0.0, -1e-4)) / 2e-4).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn legs_above_each_other_keep_their_distance() {
+        let (n, step) = (121, 15.0);
+        let ground = |s: f64| 300.0 + 12.0 * (s * 0.005).sin() + 4.0 * (s * 0.017).sin();
+        let sections: Vec<Section> = (0..n).map(|i| level(ground(i as f64 * step))).collect();
+        let limits = vec![Limits { rise: RULES.grade, fall: RULES.grade, crest: RULES.crest, sag: RULES.sag }; n];
+        let length = step * (n - 1) as f64;
+        let pairs: Vec<Pair> = (10..40).map(|a| Pair { a, b: 110 - a, part: 0.5, limit: 6.0 }).collect();
+        let problem = Problem { step, sections: &sections, limits: &limits, prices: PRICES, start: ground(0.0), end: ground(length), pairs: &pairs };
+        let alone = Problem { pairs: &[], ..problem }.solve(1e-6).unwrap();
+        assert!(pairs.iter().any(|p| p.apart(&alone.heights) > 9.0));
+        let ideal = problem.solve(1e-6).unwrap();
+        let grades = build(&problem, RULES, &ideal.heights, 1e9).unwrap();
+        let heights = grades.heights(n);
+        assert!(pairs.iter().all(|p| p.apart(&heights) <= 6.0 + 1e-6));
+        let cost = problem.cost(&heights);
+        println!("{} curves with legs, {cost:.0} instead of at least {:.0}, alone {:.0}", grades.vertices.len(), ideal.bound, alone.cost);
+        assert!(cost < 1.05 * ideal.bound);
     }
 
     #[test]

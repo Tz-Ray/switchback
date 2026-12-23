@@ -11,6 +11,8 @@ use crate::section::{Layer, Section};
 pub struct Rule {
     terms: [(usize, f64); 4],
     count: usize,
+    /// Whether it is about the heights of stations and not about the unknowns themselves
+    pub of_heights: bool,
     pub limit: f64,
     /// 1 if it is about unknowns that are to make the cost small, and -1 for prices, which are to make it large
     sign: f64,
@@ -27,12 +29,17 @@ impl Rule {
         let mut all = [(0, 0.0); 4];
         all[..terms.len()].copy_from_slice(terms);
         let (fine, left) = (f64::INFINITY, f64::INFINITY);
-        Rule { terms: all, count: terms.len(), limit, sign: 1.0, slack: 1.0, price: 1.0, over: 0.0, fine, left }
+        Rule { terms: all, count: terms.len(), of_heights: false, limit, sign: 1.0, slack: 1.0, price: 1.0, over: 0.0, fine, left }
     }
 
     /// The same for prices
     pub fn of_prices(terms: &[(usize, f64)], limit: f64) -> Rule {
         Rule { sign: -1.0, ..Rule::new(terms, limit) }
+    }
+
+    /// The same for heights: each term has the number of a station.
+    pub fn of_heights(terms: &[(usize, f64)], limit: f64) -> Rule {
+        Rule { of_heights: true, ..Rule::new(terms, limit) }
     }
 
     /// The same, but it may be exceeded for so much money
@@ -45,20 +52,16 @@ impl Rule {
         (0..self.count).map(move |i| terms[i])
     }
 
-    pub fn sum(&self, unknowns: &[f64]) -> f64 {
-        self.terms().map(|(i, f)| f * unknowns[i]).sum()
-    }
-
-    /// How much must be paid for what is exceeded
-    pub fn fined(&self, unknowns: &[f64]) -> (f64, f64) {
-        let over = if self.fine.is_finite() { (self.sum(unknowns) - self.limit).max(0.0) } else { 0.0 };
+    /// By how much it is exceeded, and what must be paid for that. `sum`: that of the terms
+    fn fined(&self, sum: f64) -> (f64, f64) {
+        let over = if self.fine.is_finite() { (sum - self.limit).max(0.0) } else { 0.0 };
         (over, if over > 0.0 { over * self.fine } else { 0.0 })
     }
 
     /// How far the slack, the price and the excess are from what they should be, all in the unit of the limit, and how quickly the price
     /// has to follow. `aims`: what slack times price should become, and excess times what is left of the fine
-    fn off(&self, unknowns: &[f64], aims: [f64; 2]) -> (f64, f64) {
-        let mut off = self.sum(unknowns) - self.limit + aims[0] / self.price;
+    fn off(&self, sum: f64, aims: [f64; 2]) -> (f64, f64) {
+        let mut off = sum - self.limit + aims[0] / self.price;
         let mut gives = self.slack / self.price;
         if self.fine.is_finite() {
             off -= aims[1] / self.left;
@@ -67,10 +70,10 @@ impl Rule {
         (off, 1.0 / gives)
     }
 
-    /// How slack, price and excess change if the unknowns change by `step`
-    fn follow(&self, unknowns: &[f64], step: &[f64], aims: [f64; 2]) -> [f64; 3] {
-        let (off, stiff) = self.off(unknowns, aims);
-        let price = stiff * (self.sum(step) + off);
+    /// How slack, price and excess change if the sum does
+    fn follow(&self, sum: f64, change: f64, aims: [f64; 2]) -> [f64; 3] {
+        let (off, stiff) = self.off(sum, aims);
+        let price = stiff * (change + off);
         let slack = (aims[0] - self.slack * price) / self.price - self.slack;
         let over = if self.fine.is_finite() { (aims[1] + self.over * price) / self.left - self.over } else { 0.0 };
         [slack, price, over]
@@ -272,8 +275,10 @@ impl<S: System> Interior<S> {
         let z = |i: usize| base[i] + system.station(i, &at).0;
         let typical = |(i, s): (usize, &Section)| shares[i] * (prices.cut * s.cut(z(i)).value + prices.fill * s.fill(z(i)).value);
         let centre = sections.iter().enumerate().map(typical).sum::<f64>() / sections.len() as f64 + 1.0;
+        let heights: Vec<f64> = (0..base.len()).map(z).collect();
         for rule in &mut rules {
-            rule.slack = (rule.limit - rule.sum(&at)).max(0.1 * rule.limit.abs()).max(1e-3);
+            let sum: f64 = rule.terms().map(|(i, f)| f * if rule.of_heights { heights[i] } else { at[i] }).sum();
+            rule.slack = (rule.limit - sum).max(0.1 * rule.limit.abs()).max(1e-3);
             rule.price = centre / rule.slack;
             if rule.fine.is_finite() {
                 rule.price = rule.price.min(0.5 * rule.fine);
@@ -296,6 +301,17 @@ impl<S: System> Interior<S> {
         (0..self.base.len()).map(|i| self.base[i] + self.system.station(i, &self.at).0).collect()
     }
 
+    /// The sum of the terms of each rule
+    fn sums(&self) -> Vec<f64> {
+        let heights = self.heights();
+        self.rules.iter().map(|r| r.terms().map(|(i, f)| f * if r.of_heights { heights[i] } else { self.at[i] }).sum()).collect()
+    }
+
+    /// By how much rules with a fine are broken in all, and what that costs
+    pub fn fined(&self) -> (f64, f64) {
+        self.rules.iter().zip(self.sums()).map(|(r, s)| r.fined(s)).fold((0.0, 0.0), |sum, f| (sum.0 + f.0, sum.1 + f.1))
+    }
+
     /// About how much dearer this is than the best
     pub fn gap(&self) -> f64 {
         self.rules.iter().map(Rule::product).sum::<f64>() + self.stacks.iter().map(Stack::product).sum::<f64>()
@@ -303,7 +319,7 @@ impl<S: System> Interior<S> {
 
     /// By how much a rule is broken without a fine
     pub fn excess(&self) -> f64 {
-        self.rules.iter().map(|r| r.sum(&self.at) - r.limit - r.over).fold(0.0, f64::max)
+        self.rules.iter().zip(self.sums()).map(|(r, s)| s - r.limit - r.over).fold(0.0, f64::max)
     }
 
     /// One round. `false`: it cannot go on.
@@ -313,7 +329,7 @@ impl<S: System> Interior<S> {
             stack.look(&self.prices, self.shares[i], earth(i));
         }
         let stations: Vec<(f64, f64, f64)> = self.stacks.iter().map(Stack::stiffness).collect();
-        let stiff: Vec<f64> = self.rules.iter().map(|r| r.sign * r.off(&self.at, [0.0; 2]).1).collect();
+        let stiff: Vec<f64> = self.rules.iter().map(|r| r.sign * r.off(0.0, [0.0; 2]).1).collect();
         self.system.prepare(&stations, &self.rules, &stiff);
         // Mehrotra's rule: first try to go all the way. How well that works says how much one should keep to the middle, and what the
         // straight step has missed.
@@ -348,19 +364,25 @@ impl<S: System> Interior<S> {
         let earlier = |i: usize| &before.map_or(&self.none, |b| &b.layers)[self.begins[i]..self.begins[i] + self.stacks[i].layers.len()];
         let here: Vec<f64> = self.heights();
         let wants: Vec<(f64, f64)> = self.stacks.iter().enumerate().map(|(i, s)| s.wants(aim, earlier(i))).collect();
-        let forces: Vec<(f64, f64)> = self.stacks.iter().enumerate().map(|(i, s)| s.push(here[i], wants[i])).map(|(z, e)| (-z, -e)).collect();
+        let mut forces: Vec<(f64, f64)> = self.stacks.iter().enumerate().map(|(i, s)| s.push(here[i], wants[i])).map(|(z, e)| (-z, -e)).collect();
         let mut right = vec![0.0; self.at.len()];
+        let sums = self.sums();
         for (which, rule) in self.rules.iter().enumerate() {
-            let (off, stiff) = rule.off(&self.at, aims(which));
+            let (off, stiff) = rule.off(sums[which], aims(which));
             let push = rule.sign * (rule.price + stiff * off);
-            rule.terms().for_each(|(i, a)| right[i] -= a * push);
+            rule.terms().for_each(|(i, a)| *(if rule.of_heights { &mut forces[i].0 } else { &mut right[i] }) -= a * push);
         }
         let unknowns = self.system.solve(&forces, right);
-        let rules: Vec<[f64; 3]> = self.rules.iter().enumerate().map(|(i, r)| r.follow(&self.at, &unknowns, aims(i))).collect();
+        let changes: Vec<(f64, f64)> = (0..self.stacks.len()).map(|i| self.system.station(i, &unknowns)).collect();
+        let follow = |(which, rule): (usize, &Rule)| {
+            let change = rule.terms().map(|(i, f)| f * if rule.of_heights { changes[i].0 } else { unknowns[i] }).sum();
+            rule.follow(sums[which], change, aims(which))
+        };
+        let rules: Vec<[f64; 3]> = self.rules.iter().enumerate().map(follow).collect();
         let mut layers = Vec::with_capacity(self.none.len());
         let mut prices = Vec::with_capacity(self.stacks.len());
         for (i, stack) in self.stacks.iter().enumerate() {
-            prices.push(stack.follow(here[i], self.system.station(i, &unknowns), wants[i].0, aim, earlier(i), &mut layers));
+            prices.push(stack.follow(here[i], changes[i], wants[i].0, aim, earlier(i), &mut layers));
         }
         // How far one can go until something would become 0
         let mut length: f64 = 1.0;
