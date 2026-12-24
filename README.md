@@ -1,5 +1,7 @@
 # switchback
 
+**[Lay out a road yourself, in the browser](https://tz-ray.github.io/switchback/)**
+
 Give it a mountain, two places and a speed. It lays out a road between them by the design manual, as cheaply as it can, and proves how much
 cheaper the heights of that road could still be.
 
