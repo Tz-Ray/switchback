@@ -37,7 +37,8 @@ export interface Finished {
         volumes: { cut: number; fill: number; brought: number; taken: number; carried: number };
         overtaking: number;
         earth: { step: number; cut: number[]; fill: number[]; onward: number[]; outside: number[] };
-        proof: { bound: number };
+        /** `above`: by which share the earthworks are dearer than the bound, where that says anything */
+        proof: { bound: number; above: number | null };
         findings: Finding[];
     };
     /** Five places for each station, from the left to the right: slope, edge, middle, edge, slope */

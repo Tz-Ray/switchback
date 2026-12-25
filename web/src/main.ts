@@ -1,5 +1,6 @@
 import engine from 'virtual:engine';
 import sites from 'virtual:sites';
+import licences from '../THIRD-PARTY.txt?raw';
 import { Drive } from './drive.ts';
 import { Crew, type Curve, type Finished, type Line, type News, type Today } from './engine.ts';
 import { GroundMap, type About, type Place } from './map.ts';
@@ -7,6 +8,7 @@ import { project, type V3 } from './math.ts';
 import { Orbit, pick } from './orbit.ts';
 import { Drawing } from './profile.ts';
 import { View, type Camera, type Stroke } from './view.ts';
+import { million, money, rules } from './words.ts';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const stage = $('stage');
@@ -51,7 +53,19 @@ const opened = new Map<number, Promise<Site>>();
 
 // What is shown
 
-const view = new View(canvas);
+$('licences').textContent = licences;
+
+/** Where the map cannot be drawn, the page says why. */
+function look(): View {
+    try {
+        return new View(canvas);
+    } catch (error) {
+        fail(error);
+        throw error;
+    }
+}
+
+const view = look();
 const orbit = new Orbit();
 const drawing = new Drawing($<HTMLCanvasElement>('profile'));
 let site: Site;
@@ -79,6 +93,7 @@ function paint(now: number): void {
         const signs = drive.signs().map((text) => Object.assign(document.createElement('li'), { textContent: text }));
         $('sign-list').replaceChildren(...signs);
         $('pause').textContent = drive.going ? 'Pause' : drive.station >= drive.length ? 'Once more' : 'Go on';
+        $('faster').textContent = drive.faster === 8 ? 'Real speed' : 'Faster';
         if (drive.going) repaint();
     } else {
         camera = orbit.camera();
@@ -132,7 +147,6 @@ function lineSides(line: number[], step: number): { stations: number[]; ground: 
 
 // Words and numbers
 
-const million = (x: number): string => (x / 1e6).toFixed(2);
 const whole = (x: number): string => Math.round(x).toLocaleString('en-US');
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = ''): HTMLElementTagNameMap[K] =>
     Object.assign(document.createElement(tag), { textContent: text, className });
@@ -140,6 +154,10 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', classNam
 function say(text: string, bad = false): void {
     $('status').textContent = text;
     $('status').classList.toggle('bad', bad);
+}
+
+function fail(error: unknown): void {
+    say(error instanceof Error ? error.message : String(error), true);
 }
 
 /** Whether the road is asked for where the road of today begins and ends */
@@ -167,7 +185,7 @@ function show(f: Finished | undefined): void {
     view.setRoad(f.across);
     view.setStrokes([...ground(), stroke(middleOf(f), RED, 3, 700)]);
     drawing.show({ stations: f.heights.map((_, i) => i * f.step), ground: f.ground, road: f.heights }, f);
-    const { cost, volumes, curves, grades, length, proof, findings, overtaking, speed } = f.report;
+    const { cost, volumes, curves, grades, length, findings, overtaking, speed } = f.report;
     $('total').textContent = `$${million(cost.total)} million`;
     $('shape').textContent = `${(length / 1000).toFixed(2)} km for ${speed} mph, ${curves.length} curves, ${grades.vertices.length} crests and sags`;
     const row = (name: string, metres: number, dollars: number): HTMLElement => {
@@ -182,15 +200,10 @@ function show(f: Finished | undefined): void {
     if (today) rows.push(row('Today’s line, built anew', today.length, today.total));
     $('compare').querySelector('tbody')!.replaceChildren(...rows);
     $('compare').hidden = !today;
-    const above = 100 * (cost.earthworks / proof.bound - 1);
     $('proof').textContent =
-        `Paving is $${million(cost.paving)} million and earthworks $${million(cost.earthworks)} million. ` +
-        `It is proven that on this line no heights within the rules make the earthworks cheaper than $${million(proof.bound)} million, ` +
-        `so at most ${above.toFixed(1)} % could be saved there. Another line may still be cheaper.` +
+        money(f.report) +
         (today ? ` Today’s line has a curve of about ${whole(today.sharpest)} m, sharper than the manual now allows for ${speed} mph.` : '');
-    const must = findings.filter((x) => x.must);
-    const broken = must.filter((x) => !x.kept).length;
-    $('rules').textContent = broken ? `${broken} of ${must.length} rules broken` : `All ${must.length} rules that were checked are kept`;
+    $('rules').textContent = rules(findings);
     $('findings').replaceChildren(
         ...findings.map((x) => {
             const li = make('li');
@@ -268,12 +281,19 @@ async function layOut(): Promise<void> {
     $<HTMLButtonElement>('go').disabled = true;
     $('stop').hidden = false;
     say('Looking for lines…');
-    const module = await compiled;
-    const question = { ...ends, speed: Number(speeds.value), date: new Date().toISOString().slice(0, 10) };
-    const count = Math.min(CREWS.length, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
-    const mine = Array.from({ length: count }, () => new Crew(module, site.about, site.heights));
+    const mine: Crew[] = [];
     crews = mine;
     const current = (): boolean => crews === mine;
+    const module = await compiled.catch(() => undefined);
+    if (!current()) return;
+    if (!module) {
+        stop();
+        say('The engine did not start.', true);
+        return;
+    }
+    const question = { ...ends, speed: Number(speeds.value), date: new Date().toISOString().slice(0, 10) };
+    const count = Math.min(CREWS.length, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
+    for (let i = 0; i < count; i++) mine.push(new Crew(module, site.about, site.heights));
     const list = $('crews');
     const items = mine.map((_, i) => {
         const li = make('li');
@@ -351,7 +371,7 @@ async function layOut(): Promise<void> {
         view.setStrokes(ground());
         drawing.show(undefined);
         repaint();
-        say(error instanceof Error ? error.message : String(error), true);
+        fail(error);
     }
 }
 
@@ -362,12 +382,18 @@ function colour(hex: string): Stroke['colour'] {
 
 // The site
 
+let chosen = 0;
+
 async function choose(i: number): Promise<void> {
+    chosen = i;
     leave();
     stop();
     say('');
+    $<HTMLButtonElement>('go').disabled = true;
     if (!opened.has(i)) opened.set(i, open(i));
-    site = await opened.get(i)!;
+    const next = await opened.get(i)!;
+    if (chosen !== i) return; // Another place was chosen in the meantime.
+    site = next;
     const { road, speed } = site.map.about;
     speeds.value = String(speed);
     ends = { from: road[0]!, to: road.at(-1)! };
@@ -494,7 +520,6 @@ const pause = (): void => {
 $('pause').onclick = pause;
 $('faster').onclick = () => {
     if (drive) drive.faster = { 1: 2, 2: 4, 4: 8 }[drive.faster] ?? 1;
-    $('faster').textContent = drive?.faster === 8 ? 'Real speed' : 'Faster';
     repaint();
 };
 $('leave').onclick = leave;

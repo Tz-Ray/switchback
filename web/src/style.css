@@ -44,6 +44,8 @@
 h1 { margin: 0; font-size: 23px; letter-spacing: -0.02em; }
 header p, #hint, #status, #proof, footer p { margin: 2px 0 0; color: var(--soft); }
 footer { margin-top: auto; font-size: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+footer summary { color: var(--soft); }
+footer pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 form { display: grid; gap: 8px; }
 label { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 8px; }
 select, button { font: inherit; color: inherit; border: 1px solid #b9b2a0; border-radius: 6px; background: var(--paper); padding: 7px 10px; min-height: 36px; }
