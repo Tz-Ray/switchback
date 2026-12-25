@@ -1,17 +1,17 @@
 Rattlesnake Grade: State Route 129 in Asotin County, Washington, mileposts 5 to 9
 A road for 25 mph, 5320 m long, with 40 curves and 42 parabolas
   paving        4.26 million
-  earthworks    4.99 million; on this line, no profile within the rules costs less than 4.66
+  earthworks    4.99 million; on this line, no profile within the rules costs less than 4.57
   together      9.24 million
   150000 m³ cut, 142208 m³ filled, 4209 m³ brought, 0 m³ taken away; carried 95 m on average
   one could overtake on 59 % of it
 The line of today's road, built anew with the same prices: 16.41 million
-  6453 m long, its sharpest curve has about 26 m; 41 m are asked for
+  6453 m long; about 10 of its curves are sharper than the 41 m that are asked for, the sharpest has about 26 m
   and even so its profile breaks rules by 0.2 m in all
 
-  kept      Radius of curves (WSDOT Exhibit 1250-4, -5): at least 135 ft; 135 ft, at 3543 m
+  kept      Radius of curves (WSDOT Exhibit 1250-5, -6): at least 135 ft; 135 ft, at 3543 m
   kept      Banking of curves (WSDOT 1250.03): as AASHTO's method 5, to half a percent, and at most 8.00 %; 8.00 % at the sharpest, at 4840 m
-  kept      Length over which banking begins (WSDOT Exhibit 1250-8): at least 135 ft; 135 ft, at 42 m
+  kept      Length over which banking begins (WSDOT Exhibit 1250-8): at least 135 ft for a lane of 12 ft, widening not counted; 135 ft, at 42 m
   not kept  Length of curves (WSDOT 1210.02(3)): at least 500 ft; 273 ft at the shortest, 36 of 40 are shorter, at 812 m
   not kept  Curves to the same side close together (Montana 3.3.8): 200 ft between them; 11, at 274 m
   kept      Grade (WSDOT Exhibit 1220-2, mountains): at most 10.00 %; 10.00 %, at 880 m
@@ -20,8 +20,8 @@ The line of today's road, built anew with the same prices: 16.41 million
   kept      Curves through sags (WSDOT 1260.03(3)): at least 32 ft for each percent; 32.0, at 4964 m
   kept      Length of curves in the profile (WSDOT 1220.02(2)): at least 180 ft; 180 ft, at 1323 m
   kept      Curves in the profile do not overlap (geometry): 0 ft between them; 0 ft
-  kept      What a driver sees (WSDOT 1260.03): something of 2 ft, 180 ft ahead; 185 ft, at 5200 m
-  kept      Slopes reach the ground (geometry): within 60 m; 59 m, at 3350 m
+  kept      What a driver sees (WSDOT 1260.03): something of 2 ft, 180 ft ahead; 183 ft, at 5200 m
+  kept      Slopes reach the ground (geometry): within 60 m; 58.7 m, at 3350 m
   kept      Slopes of different legs (geometry): do not overlap; none overlap, at 860 m
   kept      Both ends meet the ground (geometry): 0 m; 0.000000 m
 

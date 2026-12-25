@@ -12,12 +12,17 @@ widened in curves, a ditch where the ground is higher, and slopes of 1 in 1 up a
 the earth is taken away down to the road as far as a driver has to look across it
 ([corridor.rs](../crates/road/src/corridor.rs)).
 
+Banking and widening both grow evenly along the spiral before a curve. That spiral is as long as Exhibit 1250-8 asks for lanes of 12 ft. What
+the exhibit adds where a road is wider is not counted, and the manual's tapers for the widening, 1 in 25 or 1 in 15, are not kept in sharp
+curves.
+
 For the best heights, each station needs a function: so much to cut and so much to fill for each height. On a mountainside this function
 **jumps**. One hand higher, and the slope of a fill misses a bump and runs on forty metres down the hill. So there are three versions:
 
 - **The truth**, taken straight from the ground. All costs that are reported come from here.
-- **A convex table** ([section.rs](../crates/road/src/section.rs)), the greatest convex function below the truth. With convex functions the
-  best heights can be found and proven. It has an entry just before each jump.
+- **A convex table** ([section.rs](../crates/road/src/section.rs)), a convex function close to the truth. With convex functions the best
+  heights can be found. It has an entry just before each jump. At its entries it is never above the truth, and between them by about a square
+  metre at most, as far as a test has seen.
 - **A smooth one**, in which slopes fade out over a metre. It is only for moving the line, because nothing can be learned from a function
   that jumps.
 
@@ -60,6 +65,11 @@ were found. The program writes them to `road.json`.
 The prices come from the convex tables, but the bound that is reported does not. [proof.rs](../crates/road/src/proof.rs) finds the least at
 each station on the ground itself, jumps and all. It uses one fact only: the higher the road, the less there is to cut and the more to fill.
 
+**Which rules.** While a road is planned, two limits are stricter than what the check asks. Slopes have to end within 57 m instead of 60, and
+one leg of a hairpin keeps so far away from the next that a slope and a metre fit between them. A road that passes the check may be cheaper
+than these allow. So the best heights are found once more without them, only for the prices, and the proof uses nothing but rules that are
+checked: the grade, crests, sags, slopes that end within 60 m, and both ends on the ground.
+
 **What is not proven:** that no other *line* is better. The bound is for the heights on this line.
 
 ## 5. Heights that can be built
@@ -76,15 +86,23 @@ are lower.
 
 [check.rs](../crates/road/src/check.rs) goes along the finished road every 5 m and measures 15 things, 12 of them rules that must hold.
 Sight is measured by looking: from 3.5 ft above the lane to something 2 ft high on the same lane, along a straight line over the finished
-ground, in both directions.
+ground, in both directions. The distance is that along the middle of the lane.
 
-[verify.py](../tools/verify.py) checks the geometry, the costs and the proof once more, and shares no code with the rest. (It does not look at
-sight or at slopes of different legs.) It reads the LandXML file as any other program would,
-integrates the curvature numerically, digs the road into the ground, solves the carrying of earth by dynamic programming over the prices, and
-proves the bound by branch and bound.
+[verify.py](../tools/verify.py) checks the result once more, and shares no code with the rest. It reads the LandXML file as any other program
+would, integrates the curvature numerically, digs the road into the ground, solves the carrying of earth by dynamic programming over the
+prices, and proves the bound by branch and bound. It covers
 
-It looks at the ground every half metre, the program every metre. Looking at it every 12 cm changes the earthworks of the two roads here by
-0.8 and 0.9 %. So that is how exact the costs are, for these prices and this model of the ground.
+- the drawing: that pieces join, that centres, corners and angles fit them, and that the finished surface lies where line, profile and banking
+  put it, with slopes that end on the ground;
+- 10 of the 12 rules: radius, banking and the length over which it begins, grade, crests, sags, the length of curves in the profile, that they
+  do not overlap, how far slopes reach, and both ends;
+- the costs and the bound. It knows the rules itself and takes no limits from `road.json`.
+
+It does not cover what a driver sees, nor slopes of different legs that overlap. For these two it only asks whether the program found them
+kept. [test_verify.py](../tools/test_verify.py) gives it roads with mistakes, which it has to refuse.
+
+It looks at the ground every half metre, the program every metre. Looking at it every 12 cm changes the earthworks of either road here by
+0.8 %. So that is how exact the costs are, for these prices and this model of the ground.
 
 It was worth writing. It found, among others:
 

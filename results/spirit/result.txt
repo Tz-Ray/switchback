@@ -1,27 +1,27 @@
 Spirit Lake Highway: State Route 504 in Cowlitz County, Washington, mileposts 30 to 34
 A road for 50 mph, 6513 m long, with 28 curves and 20 parabolas
   paving        5.21 million
-  earthworks    1.11 million; on this line, no profile within the rules costs less than 1.04
-  together      6.32 million
-  34410 m³ cut, 31616 m³ filled, 0 m³ brought, 41 m³ taken away; carried 108 m on average
+  earthworks    1.12 million; on this line, no profile within the rules costs less than 1.04
+  together      6.33 million
+  34482 m³ cut, 31748 m³ filled, 25 m³ brought, 0 m³ taken away; carried 115 m on average
   one could overtake on 63 % of it
 The line of today's road, built anew with the same prices: 6.16 million
-  6507 m long, its sharpest curve has about 160 m; 232 m are asked for
+  6507 m long; about 3 of its curves are sharper than the 232 m that are asked for, the sharpest has about 160 m
 
-  kept      Radius of curves (WSDOT Exhibit 1250-4, -5): at least 760 ft; 760 ft, at 4643 m
+  kept      Radius of curves (WSDOT Exhibit 1250-5, -6): at least 760 ft; 760 ft, at 4643 m
   kept      Banking of curves (WSDOT 1250.03): as AASHTO's method 5, to half a percent, and at most 8.00 %; 8.00 % at the sharpest, at 1993 m
-  kept      Length over which banking begins (WSDOT Exhibit 1250-8): at least 190 ft; 190 ft, at 44 m
+  kept      Length over which banking begins (WSDOT Exhibit 1250-8): at least 190 ft for a lane of 12 ft, widening not counted; 190 ft, at 44 m
   not kept  Length of curves (WSDOT 1210.02(3)): at least 500 ft; 383 ft at the shortest, 16 of 28 are shorter, at 5593 m
   not kept  Curves to the same side close together (Montana 3.3.8): 200 ft between them; 8, at 327 m
-  kept      Grade (WSDOT Exhibit 1220-2, mountains): at most 7.00 %; 7.00 %, at 1360 m
-  not kept  Grade, for water to run off (Montana 4.3.2): at least 0.5 %; 0.21 %
-  kept      Curves over crests (WSDOT 1260.03(2)): at least 110 ft for each percent; 110.0, at 5198 m
-  kept      Curves through sags (WSDOT 1260.03(3)): at least 113 ft for each percent; 113.0, at 5401 m
+  kept      Grade (WSDOT Exhibit 1220-2, mountains): at most 7.00 %; 7.00 %, at 1350 m
+  not kept  Grade, for water to run off (Montana 4.3.2): at least 0.5 %; 0.12 %
+  kept      Curves over crests (WSDOT 1260.03(2)): at least 110 ft for each percent; 119.6, at 3444 m
+  kept      Curves through sags (WSDOT 1260.03(3)): at least 113 ft for each percent; 113.0, at 5403 m
   kept      Length of curves in the profile (WSDOT 1220.02(2)): at least 485 ft; 485 ft, at 6439 m
   kept      Curves in the profile do not overlap (geometry): 0 ft between them; 0 ft
-  kept      What a driver sees (WSDOT 1260.03): something of 2 ft, 485 ft ahead; 489 ft, at 5269 m
-  kept      Slopes reach the ground (geometry): within 60 m; 41 m, at 3644 m
-  kept      Slopes of different legs (geometry): do not overlap; none overlap, at 755 m
+  kept      What a driver sees (WSDOT 1260.03): something of 2 ft, 485 ft ahead; 488 ft, at 3519 m
+  kept      Slopes reach the ground (geometry): within 60 m; 41.1 m, at 3644 m
+  kept      Slopes of different legs (geometry): do not overlap; none overlap, at 750 m
   kept      Both ends meet the ground (geometry): 0 m; 0.000000 m
 
 Written to out/spirit: road.xml for programs that read LandXML, road.json with the proof, and page.json for the web page

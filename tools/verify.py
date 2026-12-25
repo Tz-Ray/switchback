@@ -455,7 +455,7 @@ def the_costs(said, ground, line, profile, rules):
     dig = sum(w * (price["cut"] * c + price["fill"] * f) for w, (c, f) in zip(share, areas))
     haul = carrying([w * (f - price["yields"] * c) for w, (c, f) in zip(share, areas)], low, high, price["haul"] * step)
     cost, told = dig + haul, said["cost"]["earthworks"]
-    # The program looks at the ground every metre and this every half metre. Looking every 12 cm changes the sum by up to 0.9 %, because whether a
+    # The program looks at the ground every metre and this every half metre. Looking every 12 cm changes the sum by 0.8 %, because whether a
     # slope just catches a bump or runs on down the hill may depend on that.
     check(abs(cost / told - 1) < 0.01, "the earthworks", f"{cost:,.0f}, said to be {told:,.0f}")
     paving = price["paving"] * line.length
