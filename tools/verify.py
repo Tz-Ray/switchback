@@ -451,6 +451,12 @@ def the_findings(said):
     check(not lost, "the two that are not checked here are among them", ", ".join(lost))
 
 
+def agree(sum_, told, part, length):
+    """Whether two sums are the same but for such a part. Where there is next to nothing to dig, a part of it says nothing. So they may always be
+    a dollar apart for each metre of road. On made-up gentle ground it was up to 70 cents."""
+    return abs(sum_ - told) <= max(part * told, length)
+
+
 def the_costs(said, ground, line, profile, rules):
     print("What it costs")
     price, proof = said["prices"], said["proof"]
@@ -467,7 +473,7 @@ def the_costs(said, ground, line, profile, rules):
     cost, told = dig + haul, said["cost"]["earthworks"]
     # The program looks at the ground every metre and this every half metre. Looking every 12 cm changes the sum by 0.8 %, because whether a
     # slope just catches a bump or runs on down the hill may depend on that.
-    check(abs(cost / told - 1) < 0.01, "the earthworks", f"{cost:,.0f}, said to be {told:,.0f}")
+    check(agree(cost, told, 0.01, line.length), "the earthworks", f"{cost:,.0f}, said to be {told:,.0f}")
     paving = price["paving"] * line.length
     check(abs(paving / said["cost"]["paving"] - 1) < 1e-6, "the paving", f"{paving:,.0f}")
 
@@ -499,8 +505,11 @@ def the_costs(said, ground, line, profile, rules):
             sum_ += share[i] * (of_cut * c + of_fill * f) + pull[i] * heights[i]
         else:
             sum_ += least(s, of_cut, of_fill, pull[i], share[i], s.middle - 100, s.middle + 100)
-    check(abs(sum_ / proof["bound"] - 1) < 0.004, "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
-    check(sum_ <= cost, "this road is not cheaper than the bound", f"it costs {100 * (cost / sum_ - 1):.2f} % more")
+    sum_ = max(sum_, 0.0)  # Earthworks never cost less than nothing.
+    check(agree(sum_, proof["bound"], 0.004, line.length), "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
+    more = f"{100 * (cost / sum_ - 1):.2f} %" if sum_ > line.length else f"{cost - sum_:,.0f} $"
+    # Neither by what was worked out here, nor by what the file says. A cent is rounding.
+    check(sum_ <= cost + 0.01 and proof["bound"] <= told + 0.01, "this road is not cheaper than the bound", f"it costs {more} more")
 
 
 def main():

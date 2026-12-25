@@ -53,7 +53,8 @@ class Hillside:
     def ends(self):
         """Where the slopes end: uphill, and downhill"""
         edge, ditch = verify.LANE + verify.SHOULDER, verify.DITCH
-        return (edge + ditch) / (1 - self.steep), edge / verify.FILL / (1 / verify.FILL - self.steep)
+        # Where there is no slope, the program puts its end a centimetre beside the road.
+        return (edge + ditch) / (1 - self.steep), max(edge / verify.FILL / (1 / verify.FILL - self.steep), edge + 0.01)
 
     def said(self):
         """What the program would say of it, if it proved the bound with prices of nothing"""
@@ -157,6 +158,32 @@ class Whole(unittest.TestCase):
             said[part][name] *= 1.02
             [wrong] = self.road.refused(said)
             self.assertTrue(wrong.startswith(what), wrong)
+
+
+class Level(unittest.TestCase):
+    """A road where there is nothing to dig, or next to nothing"""
+
+    def refused(self, steep, change=lambda said: None):
+        with tempfile.TemporaryDirectory() as folder:
+            road = Hillside(Path(folder), steep)
+            said = road.said()
+            said["proof"]["bound"] = 0.0
+            change(said)
+            return road.refused(said)
+
+    def test_it_passes(self):
+        self.assertEqual(self.refused(0.0), [])
+        # Half a dollar for each metre
+        self.assertEqual(self.refused(0.001), [])
+
+    def test_sums_that_are_wrong(self):
+        def say(earthworks, bound):
+            return lambda said: (said["cost"].update(earthworks=earthworks), said["proof"].update(bound=bound))
+
+        above = "this road is not cheaper than the bound: it costs 0 $ more"
+        self.assertEqual(self.refused(0.0, say(800.0, 0.0)), ["the earthworks: 0, said to be 800"])
+        self.assertEqual(self.refused(0.0, say(0.0, 800.0)), ["the bound: 0, said to be 800", above])
+        self.assertEqual(self.refused(0.0, say(0.0, 300.0)), [above])
 
 
 class Slopes(unittest.TestCase):

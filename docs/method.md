@@ -102,7 +102,8 @@ It does not cover what a driver sees, nor slopes of different legs that overlap.
 the rules that must hold, and kept. [test_verify.py](../tools/test_verify.py) gives it roads with mistakes, which it has to refuse.
 
 It looks at the ground every half metre, the program every metre. Looking at it every 12 cm changes the earthworks of either road here by
-0.8 %. So that is how exact the costs are, for these prices and this model of the ground.
+0.8 %. So that is how exact the costs are, for these prices and this model of the ground. The two programs have to agree on the earthworks to 1 %
+and on the bound to 0.4 %, or to a dollar for each metre of road where that is more: on level ground a percentage says nothing.
 
 It was worth writing. It found, among others:
 
