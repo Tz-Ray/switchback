@@ -93,7 +93,7 @@ would, integrates the curvature numerically, digs the road into the ground, solv
 prices, and proves the bound by branch and bound. It covers
 
 - the drawing: that pieces join, that centres, corners and angles fit them, and that the finished surface lies where line, profile and banking
-  put it, with slopes that end on the ground;
+  put it, with slopes that end on the ground, points every 5 m, and no triangle missing between them except where it would be turned over;
 - 10 of the 12 rules: radius, banking and the length over which it begins, grade, crests, sags, the length of curves in the profile, that they
   do not overlap, how far slopes reach, and both ends;
 - the costs and the bound. It knows the rules itself and takes no limits from `road.json`.

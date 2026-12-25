@@ -143,6 +143,11 @@ class Whole(unittest.TestCase):
         [wrong] = self.road.refused(said)
         self.assertEqual(wrong, "the two that are not checked here are among them: What a driver sees, Slopes of different legs")
 
+    def test_stations_that_are_too_far_apart(self):
+        said = self.road.right()
+        said["proof"]["earth"] = said["proof"]["earth"][::2]
+        self.assertEqual(self.road.refused(said), ["stations are at most 5 m apart: 41 of them"])
+
     def test_limits_that_only_the_file_knows(self):
         # "Station 60 has to lie 50 m lower than station 20", and each metre is worth 500 $.
         said = self.road.right()
@@ -264,11 +269,42 @@ class Drawing(unittest.TestCase):
             e = surface.find(f".//{NS}F")
             e.text = " ".join(reversed(e.text.split()))
 
+        def leave_out(which):
+            def change(_, surface):
+                del surface.find(f".//{NS}Faces")[which]
+
+            return change
+
+        def only(which):
+            """These stations, without triangles"""
+
+            def change(_, surface):
+                points, all_ = surface.find(f".//{NS}Pnts"), surface.findall(f".//{NS}P")
+                points[:] = [p for i in range(len(all_) // 5)[which] for p in all_[5 * i : 5 * i + 5]]
+                for i, p in enumerate(points):
+                    p.set("id", str(i + 1))
+                del surface.find(f".//{NS}Faces")[:]
+
+            return change
+
+        def add(text):
+            return lambda _, surface: setattr(ET.SubElement(surface.find(f".//{NS}Faces"), NS + "F"), "text", text)
+
+        def swap(_, surface):
+            a, b = surface.findall(f".//{NS}P")[:2]
+            a.attrib["id"], b.attrib["id"] = b.attrib["id"], a.attrib["id"]
+
         self.assertEqual(self.refused(flat), [middle, slopes, steep])
         self.assertEqual(self.refused(move(5 * 300 + 2, (0, 0, 0.1))), [middle])
         self.assertEqual(self.refused(move(5 * 300 + 1, (0, 0, 0.1))), [middle])
         self.assertEqual(self.refused(move(5 * 300, (0, 0, 0.1))), [slopes])
         self.assertEqual(self.refused(turn), ["no triangle is turned over"])
+        stations = "five points for each station, in order, and stations at most 5 m apart"
+        for change in (only(slice(0)), only(slice(None, None, 1303)), only(slice(None, None, 3)), swap):
+            self.assertEqual(self.refused(change), [stations])
+        triangles = "all others between the stations are there, and no more"
+        for change in (only(slice(None)), leave_out(5000), add("1 2 6"), add("1 3 6")):
+            self.assertEqual(self.refused(change), [triangles])
 
     def test_banking_follows_the_manual(self):
         # Montana's Exhibit 3-5: radius in feet and banking in percent

@@ -19,6 +19,7 @@ import json
 import math
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 FOOT = 0.3048
@@ -45,6 +46,8 @@ EACH = {25: (0.23, 24), 30: (0.20, 28), 35: (0.18, 32), 40: (0.16, 36), 45: (0.1
 LANE, SHOULDER, DITCH, CUT, FILL = 12 * FOOT, 4 * FOOT, 4 * FOOT, 1.0, 1.5
 # So many metres beside the road, slopes have to have reached the ground.
 REACH = 60
+# Stations may be so many metres apart.
+SPACING = 5
 # Rules that only the program itself looks at
 UNSEEN = ("What a driver sees", "Slopes of different legs")
 
@@ -414,7 +417,11 @@ def the_surface(surface, ground, line, profile, rules):
     print("The finished surface, from road.xml")
     points = [numbers(p) for p in surface.iter(NS + "P")]
     n = len(points) // 5
-    check(len(points) == 5 * n and n > 1, "five points for each station", f"{len(points)}")
+    in_order = [p.get("id") for p in surface.iter(NS + "P")] == [str(i + 1) for i in range(5 * n)]
+    enough = in_order and SPACING * (n - 1) >= line.length
+    check(enough, f"five points for each station, in order, and stations at most {SPACING} m apart", f"{len(points)}")
+    if not enough:
+        return  # Nobody knows where they belong.
     road = lost = steep = far = 0.0
     for i in range(n):
         s = line.length * i / (n - 1)
@@ -436,11 +443,21 @@ def the_surface(surface, ground, line, profile, rules):
     # The program goes sideways by metres and in straight lines, also over the place in between where a slope begins.
     check(steep < 0.3, "and are not steeper than they may be", f"{100 * steep:.0f} cm off at most")
     check(far < REACH, "and not too far away", f"{far:.1f} m, at most {REACH}")
-    over = 0
-    for face in surface.iter(NS + "F"):
-        (ay, ax, _), (by, bx, _), (cy, cx, _) = (points[int(i) - 1] for i in face.text.split())
-        over += (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) <= 0
-    check(over == 0, "no triangle is turned over", f"{over}")
+
+    def over(face):
+        (ay, ax, _), (by, bx, _), (cy, cx, _) = (points[i] for i in face)
+        # Places are whole millimetres. So twice the area is at least 1e-6 square metres, or nothing but rounding.
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 5e-7
+
+    faces = [tuple(int(i) - 1 for i in face.text.split()) for face in surface.iter(NS + "F")]
+    turned = sum(map(over, faces))
+    check(turned == 0, "no triangle is turned over", f"{turned}")
+    # Four strips lead from each station to the next, of two triangles each. Only those that would be turned over may be left out.
+    strips = [5 * i + j for i in range(n - 1) for j in range(4)]
+    asked = Counter(frozenset(f) for a in strips for f in ((a, a + 1, a + 5), (a + 1, a + 6, a + 5)) if not over(f))
+    there = Counter(map(frozenset, faces))
+    missing, needless = (sum(c.values()) for c in (asked - there, there - asked))
+    check(missing == needless == 0, "all others between the stations are there, and no more", f"{missing} missing, {needless} too many")
 
 
 def the_findings(said):
@@ -461,6 +478,10 @@ def the_costs(said, ground, line, profile, rules):
     print("What it costs")
     price, proof = said["prices"], said["proof"]
     n = len(proof["earth"])
+    enough = SPACING * (n - 1) >= line.length
+    check(enough, f"stations are at most {SPACING} m apart", f"{n} of them")
+    if not enough:
+        return
     step = line.length / (n - 1)
     share = [step / 2 if i in (0, n - 1) else step for i in range(n)]
     sections = [Section(ground, line, rules, i * step) for i in range(n)]
