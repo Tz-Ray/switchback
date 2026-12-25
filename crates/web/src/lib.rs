@@ -18,9 +18,9 @@ struct Ask {
     way: usize,
     #[serde(default)]
     lines: usize,
-    /// Or which line to go on with: centre, radius, 1 for a curve to the left, and the length of the spirals
-    #[serde(default)]
-    curves: Vec<[f64; 5]>,
+    /// Or which line to go on with: centre, radius, 1 for a curve to the left, and the length of the spirals. A straight line has none. Whoever
+    /// does not say anything here asks about the road that is there today.
+    curves: Option<Vec<[f64; 5]>>,
     #[serde(default)]
     date: String,
 }
@@ -36,9 +36,9 @@ pub fn answer(site: &Site, terrain: &Terrain, question: &[u8], tell: &dyn Fn(&Va
     let news = |news: News| tell(&message(site, &task, &ask.date, &news));
     if ask.lines > 0 {
         find(&task, ask.way, ask.lines, &news);
-    } else if !ask.curves.is_empty() {
+    } else if let Some(curves) = &ask.curves {
         let curve = |c: &[f64; 5]| Curve { centre: point(c[0], c[1]), radius: c[2], left: c[3] > 0.5, spiral: c[4] };
-        match refine(&task, ask.curves.iter().map(curve).collect(), &news) {
+        match refine(&task, curves.iter().map(curve).collect(), &news) {
             Some(curves) => _ = finish(&task, &curves, &news),
             None => news(News::GivenUp("the curves do not fit together")),
         }
@@ -118,11 +118,9 @@ mod tests {
     use serde_json::json;
     use std::cell::RefCell;
 
-    #[test]
-    fn a_road_over_a_small_hill() {
-        // 1,000 by 1,000 metres, 20 metres apart, in steps of 2 centimetres
+    /// 1,000 by 1,000 metres, 20 metres apart, in steps of 2 centimetres
+    fn site(height: impl Fn(f64, f64) -> f64) -> (Site, Terrain) {
         let (columns, rows) = (51, 51);
-        let height = |x: f64, y: f64| 20.0 + 14.0 * (x * 0.006).sin() * (y * 0.005).cos() + 0.03 * y;
         let heights: Vec<u8> = (0..rows * columns)
             .flat_map(|i| ((height(20.0 * (i % columns) as f64, 20.0 * (i / columns) as f64) / 0.02) as u16).to_le_bytes())
             .collect();
@@ -130,7 +128,31 @@ mod tests {
             "title": "Hill", "about": "", "epsg": 26911, "speed": 25, "icy": false, "corner": [5000.0, 7000.0], "cell": 20.0,
             "columns": columns, "rows": rows, "lowest": 0.0, "unit": 0.02, "road": [[5100.0, 7100.0], [5500.0, 7300.0], [5900.0, 7900.0]],
         });
-        let (site, terrain) = Site::read(about.to_string().as_bytes(), &heights).unwrap();
+        Site::read(about.to_string().as_bytes(), &heights).unwrap()
+    }
+
+    #[test]
+    fn a_straight_line_is_finished_like_any_other() {
+        // Even, with half a step more, so that nothing is rounded the wrong way
+        let (site, terrain) = site(|x, _| 20.01 + 0.02 * x);
+        let told = RefCell::new(Vec::new());
+        let ask = |more: Value| {
+            let mut question = json!({ "from": [5300.0, 7500.0], "to": [5700.0, 7500.0], "speed": 25, "date": "2026-12-31" });
+            question.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            answer(&site, &terrain, question.to_string().as_bytes(), &|v| told.borrow_mut().push(v.clone())).unwrap();
+            told.take()
+        };
+        let all = ask(json!({ "curves": [] }));
+        let last = &all[all.len() - 1];
+        assert!(last["what"] == "finished" && last["broken"] == 0 && last["report"]["length"] == 400.0, "{}", last["what"]);
+        // Nothing has to be dug, so there is no share of it to be saved.
+        assert_eq!(last["report"]["proof"]["above"], Value::Null);
+        assert_eq!(ask(json!({}))[0]["what"], "today");
+    }
+
+    #[test]
+    fn a_road_over_a_small_hill() {
+        let (site, terrain) = site(|x, y| 20.0 + 14.0 * (x * 0.006).sin() * (y * 0.005).cos() + 0.03 * y);
         let told = RefCell::new(Vec::new());
         let ask = |question: Value| {
             answer(&site, &terrain, question.to_string().as_bytes(), &|v| told.borrow_mut().push(v.clone())).unwrap();
