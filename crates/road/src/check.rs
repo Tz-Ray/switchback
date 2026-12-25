@@ -1,6 +1,6 @@
 //! Checks a finished road against the design manual, from its shape alone: nothing here knows how the road was found.
 
-use crate::corridor::{Cross, Side, cross};
+use crate::corridor::{Cross, REACH, Side, cross};
 use crate::design::{Design, FOOT, method_5, of_speed};
 use crate::grades::Grades;
 use crate::plan::{Plan, Point, Pose};
@@ -84,8 +84,8 @@ impl<'a> Finished<'a> {
         self.terrain.height(p).clamp(z + lowest, z + highest)
     }
 
-    /// How far a driver at a station sees something of a height on the same lane, looking no further than `most`. `forward`: driving towards
-    /// the end of the road, on the right side of it
+    /// How far a driver at a station sees something of a height on the same lane, measured along the middle of that lane and looking no further
+    /// than `most`. `forward`: driving towards the end of the road, on the right side of it
     pub fn sees(&self, from: usize, forward: bool, height: f64, most: f64) -> f64 {
         let lane = if forward { -0.5 } else { 0.5 } * self.road.design.shape.lane;
         let place = |i: usize| {
@@ -107,20 +107,24 @@ impl<'a> Finished<'a> {
             })
         };
         let left = if forward { self.poses.len() - 1 - from } else { from };
-        for n in 1..=(most / self.step).ceil() as usize {
-            if n > left {
-                return most; // the end of the road
-            }
+        let mut way = 0.0;
+        for n in 1..=left {
+            let [before, there] = [n - 1, n].map(|n| place(if forward { from + n } else { from - n }).0);
+            let piece = (there - before).length();
             if hidden(n, 1.0) {
                 let (mut seen, mut unseen) = (0.0, 1.0);
                 for _ in 0..7 {
                     let middle = 0.5 * (seen + unseen);
                     *(if hidden(n, middle) { &mut unseen } else { &mut seen }) = middle;
                 }
-                return (((n - 1) as f64 + seen) * self.step).min(most);
+                return (way + seen * piece).min(most);
+            }
+            way += piece;
+            if way >= most {
+                break;
             }
         }
-        most
+        most // or the end of the road
     }
 
     /// The least of a value over all stations, and where
@@ -182,7 +186,7 @@ impl<'a> Finished<'a> {
             .collect();
         if let Some((k, from, _)) = arcs.iter().max_by(|a, b| a.0.abs().total_cmp(&b.0.abs())) {
             let kept = 1.0 / k.abs() >= d.radius - 1e-6;
-            add("Radius of curves", "WSDOT Exhibit 1250-4, -5", true, kept, format!("at least {}", feet(d.radius)), feet(1.0 / k.abs()), Some(*from));
+            add("Radius of curves", "WSDOT Exhibit 1250-5, -6", true, kept, format!("at least {}", feet(d.radius)), feet(1.0 / k.abs()), Some(*from));
             let lacks = |a: &(f64, f64, f64)| method_5(d.speed, 1.0 / a.0.abs(), d.bank) - d.banked(a.0);
             let worst = arcs.iter().max_by(|a, b| lacks(a).total_cmp(&lacks(b))).expect("there is one");
             let steepest = arcs.iter().map(|a| d.banked(a.0)).fold(0.0, f64::max);
@@ -198,7 +202,7 @@ impl<'a> Finished<'a> {
                 "WSDOT Exhibit 1250-8",
                 true,
                 kept,
-                format!("at least {}", feet(d.spiral)),
+                format!("at least {} for a lane of 12 ft, widening not counted", feet(d.spiral)),
                 feet(e.length),
                 Some(*s),
             );
@@ -257,7 +261,9 @@ impl<'a> Finished<'a> {
         let asked = format!("something of 2 ft, {} ahead", feet(d.sight));
         add("What a driver sees", "WSDOT 1260.03", true, sight >= d.sight - 0.05, asked, feet(sight), Some(at));
         let (reach, at) = self.least(|i| -self.crosses[i].reach[0].max(self.crosses[i].reach[1]));
-        add("Slopes reach the ground", "geometry", true, -reach < 59.5, "within 60 m".into(), format!("{:.0} m", -reach), Some(at));
+        let open = self.crosses.iter().position(|c| c.open.contains(&true)).map(|i| i as f64 * self.step);
+        let found = if open.is_some() { format!("not within {REACH} m") } else { format!("{:.1} m", -reach) };
+        add("Slopes reach the ground", "geometry", true, open.is_none(), format!("within {REACH} m"), found, open.or(Some(at)));
         let (over, at) = self.overlap();
         let found = if over > 0.0 { format!("{over:.1} m too close") } else { "none overlap".into() };
         add("Slopes of different legs", "geometry", true, over <= 0.5, "do not overlap".into(), found, Some(at));
@@ -334,6 +340,41 @@ mod tests {
         // If nobody cares about the view, the slopes begin right beside the ditch.
         road.design.sight = 1.0;
         assert!(least(&road) < 75.0, "{}", least(&road));
+    }
+
+    #[test]
+    fn sight_is_measured_along_the_lane() {
+        // The sharpest curve, half a circle, with slopes that begin right beside the ditch
+        let level = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |_| 90.0);
+        let radius = 135.0 * FOOT;
+        let curve = Curve { centre: point(500.0, 550.0), radius, left: true, spiral: 41.148 };
+        let mut road = road(&[curve], point(100.0, 600.0), |l| flat(50.0)(l));
+        road.design.sight = 1.0;
+        let f = Finished::new(&road, &level);
+        // From the middle of the inside lane to where the slope is as high as the line of sight halfway
+        let [inside, _] = Side::both(&road.design, &road.plan.at(0.5 * road.plan.length()));
+        let lane = inside.rise * 0.5 * road.design.shape.lane / inside.edge;
+        let away = inside.edge + road.design.shape.ditch + lane + 0.5 * (EYE + THING) - inside.rise - 0.5 * road.design.shape.lane;
+        // The formula of WSDOT Exhibit 1260-8, with the radius of that lane
+        let of_lane = radius - 0.5 * road.design.shape.lane;
+        let far = of_lane / 28.65 * ((of_lane - away) / of_lane).acos().to_degrees();
+        let least = f.least(|i| f.sees(i, false, THING, 200.0)).0;
+        assert!((least / far - 1.0).abs() < 0.015, "{least} {far}");
+    }
+
+    #[test]
+    fn a_slope_may_reach_the_ground_at_the_last_metre() {
+        // A fill of 33 m on level ground ends 4.9 + 49.5 m beside the road, one of 36.6 m ends at 59.8 m, and one of 37 m would need 60.4 m.
+        let level = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |_| 100.0);
+        let slopes = |deep: f64| {
+            let road = road(&[], point(900.0, 500.0), flat(100.0 + deep));
+            let all = Finished::new(&road, &level).check();
+            let f = all.iter().find(|f| f.what == "Slopes reach the ground").unwrap();
+            (f.kept, f.found.clone())
+        };
+        assert_eq!(slopes(33.0), (true, "54.4 m".into()));
+        assert_eq!(slopes(36.6), (true, "59.8 m".into()));
+        assert_eq!(slopes(37.0), (false, "not within 60 m".into()));
     }
 
     #[test]

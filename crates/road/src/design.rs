@@ -5,9 +5,10 @@ pub const FOOT: f64 = 0.3048;
 
 struct Row {
     speed: u32,
-    /// The smallest radius if curves are banked by up to 6 % and 8 % (exhibits 1250-5 and 1250-4), in feet
+    /// The smallest radius if curves are banked by up to 6 % and 8 % (exhibits 1250-6 and 1250-5), in feet
     radius: [f64; 2],
-    /// The length over which the banking of a curve begins, for 6 % and 8 % (exhibit 1250-8), in feet
+    /// The length over which the banking of a curve begins, for 6 % and 8 % (exhibit 1250-8), in feet. It is that for one lane of 12 feet. The
+    /// manual asks for more where the edge is further from the middle, as in a widened curve; that is not counted here.
     runoff: [f64; 2],
     /// The steepest grade in mountains (exhibit 1220-2), in percent
     grade: f64,
@@ -147,7 +148,8 @@ impl Design {
         k / (127.0 + k * (1.0 / self.bank - 127.0 / full))
     }
 
-    /// How much wider the road is in such a curve
+    /// How much wider the road is in such a curve. It grows with the curvature, so all along the spiral, which can be faster than the taper that the
+    /// manual asks for (1240.02(5)).
     pub fn wider(&self, curvature: f64) -> f64 {
         let k = curvature.abs() * FOOT; // for each foot
         let last = WIDTHS[WIDTHS.len() - 1];

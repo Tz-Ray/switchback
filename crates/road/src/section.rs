@@ -60,8 +60,8 @@ impl Section {
     /// For each height: how wide the cut and the fill are there, and their areas.
     ///
     /// On steep and uneven ground areas jump: a little higher, and the slope of a fill misses the ground and goes on far down the hill. A
-    /// problem with jumps has no proof of what is best. So this is the greatest convex function below the true areas: at the heights of the table
-    /// it never says more than what is true.
+    /// problem with jumps has no proof of what is best. So this is a convex function close to the true areas: at the heights of the table it never
+    /// says more than what is true, and between them hardly ever.
     pub fn new(heights: &[f64], widths: &[(f64, f64)], areas: &[(f64, f64)]) -> Section {
         assert!(heights.len() >= 2 && heights.len() == widths.len() && widths.len() == areas.len(), "a table needs two heights");
         assert!(heights.is_sorted_by(|a, b| a < b), "from the lowest to the highest");
