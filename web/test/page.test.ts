@@ -36,7 +36,8 @@ before(async () => {
 
 after(async () => {
     if (chrome) {
-        const gone = new Promise((resolve) => chrome!.on('exit', resolve));
+        // Not only `exit`: its other processes still write into the profile for a moment, and `close` comes when they are gone, too.
+        const gone = new Promise((resolve) => chrome!.on('close', resolve));
         chrome.kill();
         await gone;
     }
