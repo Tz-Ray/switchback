@@ -28,6 +28,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets --release -- --deny warnings
       - run: cargo test --workspace --release
 
+  oldest: # does it build with the version of Rust that Cargo.toml names?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --workspace --locked
+
   roads: # are the published roads what they are said to be?
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -39,6 +50,8 @@ jobs:
           for site in rattlesnake spirit; do
             python3 tools/verify.py "sites/$site.json" "results/$site"
           done
+      - name: Would it notice mistakes?
+        run: python3 tools/test_verify.py
 
   page:
     runs-on: ubuntu-24.04
@@ -80,7 +93,7 @@ jobs:
         run: gitleaks git --redact --verbose .
 
   publish:
-    needs: [rust, roads, page, lint]
+    needs: [rust, oldest, roads, page, lint]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

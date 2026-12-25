@@ -3,6 +3,7 @@ name = "web"
 description = "Lays out roads for a web page and tells it about each step"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
