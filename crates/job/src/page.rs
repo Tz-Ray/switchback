@@ -35,7 +35,7 @@ pub fn finished(site: &Site, task: &Task, date: &str, built: &Built) -> Value {
     let banks = f.poses.iter().map(|p| [p.angle, p.curvature, built.road.design.banked(p.curvature)].map(|v| (1e6 * v).round() / 1e6));
     let mut all = report(site, task, built, None).all;
     // The page does not check the proof, and it is long.
-    all["proof"] = json!({ "bound": all["proof"]["bound"] });
+    all["proof"] = json!({ "bound": built.proof.bound, "above": built.above() });
     json!({
         "what": "finished",
         "broken": built.broken(),

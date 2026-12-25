@@ -57,17 +57,22 @@ impl Layout {
 }
 
 impl Task<'_> {
-    /// What a profile has to obey at each station
+    /// What a profile has to obey at each station while it is planned
     pub fn limits(&self, poses: &[Pose], sections: &[Section]) -> Vec<Limits> {
+        self.limits_between(poses, sections.iter().map(|s| s.within))
+    }
+
+    /// The same, if slopes reach the ground between these heights
+    pub(crate) fn limits_between(&self, poses: &[Pose], within: impl Iterator<Item = (f64, f64)>) -> Vec<Limits> {
         let d = &self.design;
-        let of = |(pose, section): (&Pose, &Section)| {
+        let of = |(pose, (low, high)): (&Pose, (f64, f64))| {
             // A road is never so far from the ground that what is beyond this would matter.
-            let (ground, (low, high)) = (self.terrain.height(pose.at), section.within);
+            let ground = self.terrain.height(pose.at);
             let lowest = if low > ground - FAR { low } else { f64::NEG_INFINITY };
             let highest = if high < ground + FAR { high } else { f64::INFINITY };
             Limits { rise: d.grade, fall: d.grade, crest: d.crest, sag: d.sag, lowest, highest }
         };
-        poses.iter().zip(sections).map(of).collect()
+        poses.iter().zip(within).map(of).collect()
     }
 
     pub fn problem<'a>(&self, step: f64, sections: &'a [Section], limits: &'a [Limits], pairs: &'a [Pair]) -> Problem<'a> {
@@ -108,7 +113,7 @@ impl Task<'_> {
     }
 
     /// Legs of a road that climbs in bends lie above each other. For each station, the nearest places on all legs that come later and may be
-    /// too close
+    /// too close. This is for planning only: it asks for more than the check, which looks at whether slopes overlap. So no proof may use it.
     pub fn pairs(&self, poses: &[Pose], step: f64) -> Vec<Pair> {
         let mut pairs = Vec::new();
         let grounds: Vec<f64> = poses.iter().map(|p| self.terrain.height(p.at)).collect();

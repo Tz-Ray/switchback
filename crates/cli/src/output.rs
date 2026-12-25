@@ -35,11 +35,12 @@ pub fn show(site: &Site, task: &Task, best: &Built, out: Option<&Path>) -> Resul
         road.grades.vertices.len()
     );
     println!("  paving      {:6.2} million", task.paving * length / 1e6);
-    println!(
-        "  earthworks  {:6.2} million; on this line, no profile within the rules costs less than {:.2}",
-        best.earthworks / 1e6,
-        best.bound / 1e6
-    );
+    let proven = if best.broken() == 0 {
+        format!("on this line, no profile within the rules costs less than {:.2}", best.proof.bound / 1e6)
+    } else {
+        "no profile that keeps all rules was found on this line".into()
+    };
+    println!("  earthworks  {:6.2} million; {proven}", best.earthworks / 1e6);
     println!("  together    {:6.2} million", best.cost(task.paving) / 1e6);
     println!(
         "  {:.0} m³ cut, {:.0} m³ filled, {:.0} m³ brought, {:.0} m³ taken away; carried {:.0} m on average",
@@ -52,7 +53,12 @@ pub fn show(site: &Site, task: &Task, best: &Built, out: Option<&Path>) -> Resul
     println!("  one could overtake on {:.0} % of it", 100.0 * report.overtaking);
     if let Some(t) = &today {
         println!("The line of today's road, built anew with the same prices: {:.2} million", (task.paving * t.length() + t.earthworks) / 1e6);
-        println!("  {:.0} m long, its sharpest curve has about {:.0} m; {:.0} m are asked for", t.length(), t.sharpest(), task.design.radius);
+        let (radius, count) = (task.design.radius, t.sharper(task.design.radius));
+        println!(
+            "  {:.0} m long; about {count} of its curves are sharper than the {radius:.0} m that are asked for, the sharpest has about {:.0} m",
+            t.length(),
+            t.sharpest()
+        );
         if t.profile.over > 0.01 {
             println!("  and even so its profile breaks rules by {:.1} m in all", t.profile.over);
         }

@@ -3,9 +3,12 @@
 //! The prices of a certificate prove a bound for the tables that the profile was made with. On real ground, areas are not quite those of the
 //! tables, and they jump. But the same prices also prove a bound for the true areas. All that is needed is the least value at each station, and
 //! for that, only one thing about the ground has to be known: the higher a road lies, the less there is to cut, and the more to fill.
+//!
+//! A road is planned with stricter rules than those it is checked against. The proof is about the latter, so it needs prices of its own.
 
-use crate::corridor::cross;
+use crate::corridor::{cross, reaching, sections};
 use crate::layout::{Layout, Task};
+use crate::profile::Certificate;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -59,29 +62,87 @@ pub fn least(mut areas: impl FnMut(f64) -> (f64, f64), [cut, fill, tilt]: [f64; 
     }
 }
 
+/// A bound, and the prices from which anybody can work it out again
+#[derive(Clone, Debug)]
+pub struct Proof {
+    pub bound: f64,
+    pub certificate: Certificate,
+}
+
 impl Task<'_> {
-    /// No profile along this line that obeys the rules has cheaper earthworks than this.
-    pub fn proven(&self, layout: &Layout) -> f64 {
-        let sections = crate::corridor::sections(self.terrain, &self.design, &layout.poses, self.ends);
-        let limits = self.limits(&layout.poses, &sections);
-        let problem = self.problem(layout.step, &sections, &limits, &layout.pairs);
-        let areas = |i: usize, z: f64| cross(self.terrain, &self.design, &layout.poses[i], z).areas;
-        problem.bound_with(&layout.profile.certificate, |i, factors, fixed| match fixed {
+    /// No profile along this line that passes the check has cheaper earthworks than this.
+    ///
+    /// It uses the steepest grade, the sharpest crests and sags, where slopes have to reach the ground, and both ends. The other rules can only
+    /// make a road dearer. The prices of the layout itself would prove too much: when a road is planned, its slopes end earlier than they must,
+    /// and its legs keep away from each other. So the best profile is looked for once more, without that.
+    pub fn proven(&self, layout: &Layout) -> Proof {
+        let poses = &layout.poses;
+        let sections = sections(self.terrain, &self.design, poses, self.ends);
+        let limits = self.limits_between(poses, poses.iter().map(|p| reaching(self.terrain, &self.design, p)));
+        let problem = self.problem(layout.step, &sections, &limits, &[]);
+        // Any prices prove something. If no profile obeys the rules, there are no better ones than those of the layout.
+        let certificate =
+            problem.solve(1e-6).map_or_else(|| Certificate { pairs: Vec::new(), ..layout.profile.certificate.clone() }, |p| p.certificate);
+        let areas = |i: usize, z: f64| cross(self.terrain, &self.design, &poses[i], z).areas;
+        let bound = problem.bound_with(&certificate, |i, factors, fixed| match fixed {
             Some(z) => {
                 let (cut, fill) = areas(i, z);
                 factors[0] * cut + factors[1] * fill + factors[2] * z
             }
             None => {
-                let ground = self.terrain.height(layout.poses[i].at);
+                let ground = self.terrain.height(poses[i].at);
                 least(|z| areas(i, z), factors, ground - FAR, ground + FAR)
             }
-        })
+        });
+        // Where there is nothing to do, rounding could leave a little less than nothing.
+        Proof { bound: if bound > 0.0 { bound } else { 0.0 }, certificate }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::{Finished, Road};
+    use crate::corridor::Ends;
+    use crate::design::Design;
+    use crate::grades::{Rules, build};
+    use crate::plan::{Curve, point};
+    use crate::profile::{Pair, Prices};
+    use crate::terrain::Terrain;
+
+    #[test]
+    fn no_road_that_passes_the_check_costs_less_than_the_bound() {
+        // Two legs 88 m apart on a slope of 62 %, which becomes gentler where the road turns
+        let hillside = Terrain::new(point(0.0, 0.0), 10.0, 201, 201, |p| {
+            let (begin, end) = (((p.x - 200.0) / 200.0).clamp(0.0, 1.0), ((p.x - 500.0) / 650.0).clamp(0.0, 1.0));
+            400.0 + (0.5 + 0.12 * begin - 0.5 * end) * (p.y - 600.0) + 0.8 * (p.x * 0.02).sin()
+        });
+        let prices = Prices { cut: 26.0, fill: 6.5, borrow: 26.0, waste: 10.5, haul: 0.004, yields: 0.92 };
+        let design = Design::new(25, false).unwrap();
+        let rules = Rules { grade: design.grade, crest: design.crest, sag: design.sag, shortest: design.shortest, worth: 4800.0 };
+        let curves = [Curve { centre: point(1100.0, 644.0), radius: 43.0, left: true, spiral: design.spiral }];
+        let (from, to) = (point(200.0, 600.0), point(200.0, 688.0));
+        let task = Task { terrain: &hillside, design, prices, paving: 800.0, ends: Ends::Exactly, from, to };
+        let layout = task.lay(&curves, 10.0, 1e-6, f64::INFINITY).unwrap();
+        let bound = task.proven(&layout).bound;
+        let sections = sections(&hillside, &task.design, &layout.poses, task.ends);
+        let limits = task.limits(&layout.poses, &sections);
+        let cost = |pairs: &[Pair]| {
+            let problem = task.problem(layout.step, &sections, &limits, pairs);
+            let grades = build(&problem, rules, &problem.solve(1e-6).unwrap().heights, 1e9).unwrap();
+            let heights = grades.heights(sections.len());
+            let areas: Vec<_> = layout.poses.iter().zip(&heights).map(|(p, z)| cross(&hillside, &task.design, p, *z).areas).collect();
+            let road = Road { design: task.design.clone(), plan: layout.plan.clone(), grades };
+            let broken: Vec<_> = Finished::new(&road, &hillside).check().into_iter().filter(|f| f.must && !f.kept).map(|f| f.what).collect();
+            assert!(broken.is_empty(), "{broken:?}");
+            problem.cost_of(&areas)
+        };
+        // As it is planned, and without the distance that planning keeps between legs, which the check does not ask for
+        let (planned, free) = (cost(&layout.pairs), cost(&[]));
+        println!("proven {bound:.0}; planned {planned:.0}, free {free:.0}");
+        assert!(free < 0.95 * planned, "{free} {planned}");
+        assert!(free >= bound && bound > 0.8 * free, "{free} {bound}");
+    }
 
     #[test]
     fn nothing_is_below_the_least_even_if_areas_jump() {

@@ -59,7 +59,7 @@ pub fn report(site: &Site, task: &Task, built: &Built, today: Option<&Today>) ->
     let carried = layout.step * moves.onward.iter().map(|o| o.abs()).sum::<f64>();
     let overtaking = Finished::new(road, task.terrain).overtaking();
     let length = road.plan.length();
-    let c = &layout.profile.certificate;
+    let c = &built.proof.certificate;
     let all = json!({
         "site": { "title": site.title, "about": site.about, "epsg": site.epsg },
         "speed": task.design.speed,
@@ -92,19 +92,16 @@ pub fn report(site: &Site, task: &Task, built: &Built, today: Option<&Today>) ->
         },
         // Together with the ground, these prices prove that no profile on this line costs less than the bound.
         "proof": {
-            "bound": built.bound,
-            "ideal": layout.profile.cost,
+            "bound": built.proof.bound,
             "step": layout.step,
             "earth": c.earth, "rise": c.rise, "fall": c.fall, "crest": c.crest, "sag": c.sag, "lowest": c.lowest, "highest": c.highest,
-            "pairs": layout.pairs.iter().zip(&c.pairs).map(|(p, price)| json!([p.a, p.b, p.part, p.limit, price.0, price.1])).collect::<Vec<_>>(),
         },
         "today": today.map(|t| json!({
             "step": t.step,
             "places": t.poses.iter().map(|p| round(&[p.at.x, p.at.y], 2)).collect::<Vec<_>>(),
             "heights": round(&t.profile.heights, 2),
-            "length": t.length(), "sharpest": t.sharpest(),
-            "earthworks": t.earthworks, "total": task.paving * t.length() + t.earthworks,
-            "bound": t.profile.bound, "over": t.profile.over,
+            "length": t.length(), "sharpest": t.sharpest(), "sharper": t.sharper(task.design.radius),
+            "earthworks": t.earthworks, "total": task.paving * t.length() + t.earthworks, "over": t.profile.over,
         })),
         "findings": built.findings.iter().map(|f| json!({
             "what": f.what, "clause": f.clause, "must": f.must, "kept": f.kept, "asked": f.asked, "found": f.found, "station": f.station,

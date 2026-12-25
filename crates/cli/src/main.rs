@@ -64,10 +64,10 @@ impl Talk {
             News::Stricter(layout) => describe(layout),
             News::Finished(built) => {
                 let broken: Vec<&str> = built.findings.iter().filter(|f| f.must && !f.kept).map(|f| f.what).collect();
-                let over = 100.0 * (built.earthworks / built.bound - 1.0);
+                let over = built.above().map_or(String::new(), |a| format!(", whose earthworks are {:.1} % above the least", 100.0 * a));
                 let parabolas = built.road.grades.vertices.len();
                 let cost = built.cost(job::PAVING) / 1e6;
-                format!("{cost:.2} million with {parabolas} parabolas, whose earthworks are {over:.1} % above the least; broken: {broken:?}")
+                format!("{cost:.2} million with {parabolas} parabolas{over}; broken: {broken:?}")
             }
             News::GivenUp(why) => format!("given up: {why}"),
         };

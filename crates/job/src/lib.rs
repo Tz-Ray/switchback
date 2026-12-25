@@ -15,6 +15,7 @@ use road::grades::{Grades, Rules, build, polish};
 use road::layout::{Layout, Refiner, Task};
 use road::plan::{Curve, Plan, Point, Pose, along};
 use road::profile::{Limits, Prices, Profile};
+use road::proof::Proof;
 use road::search::{Search, fit};
 use road::section::Section;
 use road::terrain::Terrain;
@@ -51,8 +52,8 @@ pub struct Built {
     /// What its earthworks cost with the profile that can be built
     pub earthworks: f64,
     pub findings: Vec<Finding>,
-    /// No profile along this line that obeys the rules has cheaper earthworks than this, on the ground itself.
-    pub bound: f64,
+    /// No profile along this line that obeys the rules has cheaper earthworks than the bound in this, on the ground itself.
+    pub proof: Proof,
 }
 
 impl Built {
@@ -63,6 +64,13 @@ impl Built {
 
     pub fn cost(&self, paving: f64) -> f64 {
         paving * self.layout.plan.length() + self.earthworks
+    }
+
+    /// By which share the earthworks are dearer than the bound. `None` where that would say nothing: the bound is about roads that keep the rules,
+    /// and where it is less than a dollar for each metre there is next to nothing to dig.
+    pub fn above(&self) -> Option<f64> {
+        let bound = self.proof.bound;
+        (self.broken() == 0 && bound >= self.layout.plan.length()).then(|| self.earthworks / bound - 1.0)
     }
 }
 
@@ -179,7 +187,7 @@ pub fn finish(task: &Task, curves: &[Curve], tell: &dyn Fn(News)) -> Option<Buil
             }
         }
         let Some((_, earthworks, road, findings)) = best else { break };
-        let built = Built { findings, road, bound: task.proven(&layout), layout, earthworks };
+        let built = Built { findings, road, proof: task.proven(&layout), layout, earthworks };
         tell(News::Finished(&built));
         return Some(built);
     }
@@ -218,5 +226,73 @@ impl Today {
     /// The radius of its sharpest curve, about
     pub fn sharpest(&self) -> f64 {
         1.0 / self.poses.iter().map(|p| p.curvature.abs()).fold(1e-9, f64::max)
+    }
+
+    /// How many of its curves are sharper than this. Where the line goes on to turn the same way, it is still the same curve.
+    pub fn sharper(&self, radius: f64) -> usize {
+        let mut count = 0;
+        let mut turning = 0.0;
+        for p in &self.poses {
+            if p.curvature * turning <= 0.0 {
+                turning = 0.0;
+            }
+            if turning == 0.0 && p.curvature.abs() > 1.0 / radius {
+                (count, turning) = (count + 1, p.curvature.signum());
+            }
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use road::plan::point;
+
+    fn given<'a>(terrain: &'a Terrain, to: Point) -> Task<'a> {
+        Task { terrain, design: Design::new(25, false).unwrap(), prices: PRICES, paving: PAVING, ends: Ends::Exactly, from: point(300.0, 500.0), to }
+    }
+
+    #[test]
+    fn how_far_above_the_least_is_said_only_where_it_means_something() {
+        let built = |height: fn(Point) -> f64, to: Point| {
+            let terrain = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, height);
+            finish(&given(&terrain, to), &[], &|_| ()).unwrap()
+        };
+        // Level, and evenly uphill: nothing has to be dug, and rounding must not make it less than nothing.
+        for height in [|_| 50.0, |p: Point| 50.0 + 0.03 * p.x] {
+            let road = built(height, point(700.0, 500.0));
+            assert!(road.broken() == 0 && road.above().is_none() && road.proof.bound.to_bits() == 0, "{}", road.proof.bound);
+        }
+        // Over a hill
+        let road = built(|p| 50.0 + 8.0 * (p.x * 0.02).sin(), point(700.0, 500.0));
+        assert!(road.broken() == 0 && (0.0..0.5).contains(&road.above().unwrap()), "{:?}", road.above());
+        // 12 m up on a way of 20 m: no road can do that by the rules, so the bound has nothing to do with this one.
+        let road = built(|p| 50.0 + 0.6 * p.x, point(320.0, 500.0));
+        assert!(road.broken() > 0 && road.above().is_none());
+    }
+
+    #[test]
+    fn curves_that_are_too_sharp_are_counted() {
+        let level = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |_| 50.0);
+        // Straight on for 100 m each, and between that a quarter to the left with 30 m, one to the right with 90 m and one to the left with 35 m
+        let (mut at, mut angle) = (point(300.0, 500.0), 0.0_f64);
+        let mut line = vec![at];
+        for turn in [1.0_f64 / 30.0, -1.0 / 90.0, 1.0 / 35.0] {
+            line.push(at + Point::direction(angle) * 100.0);
+            at = line[line.len() - 1];
+            let steps = 30;
+            let each = 0.5 * std::f64::consts::PI / f64::from(steps);
+            for _ in 0..steps {
+                angle += 0.5 * each * turn.signum();
+                at = at + Point::direction(angle) * (each / turn.abs());
+                angle += 0.5 * each * turn.signum();
+                line.push(at);
+            }
+        }
+        line.push(at + Point::direction(angle) * 100.0);
+        let task = given(&level, line[line.len() - 1]);
+        let today = Today::new(&task, &line).unwrap();
+        assert_eq!([25.0, task.design.radius, 120.0].map(|r| today.sharper(r)), [0, 2, 3]);
     }
 }
