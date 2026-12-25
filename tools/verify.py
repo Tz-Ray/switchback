@@ -8,8 +8,8 @@ integration, digs the road into the ground itself, and works out what that costs
 that no other profile on this line, within the rules, costs less than the bound. It knows the rules itself: road.json only says for which
 speed the road is and whether there often is ice.
 
-It does not check what a driver sees, nor whether slopes of different legs overlap. For these two it only asks whether the program found them
-kept. Needs nothing but Python.
+It does not check what a driver sees, nor whether slopes of different legs overlap. For these two it only insists that road.json has them
+among the rules that must hold, and kept. Needs nothing but Python.
 """
 
 import argparse
@@ -45,6 +45,8 @@ EACH = {25: (0.23, 24), 30: (0.20, 28), 35: (0.18, 32), 40: (0.16, 36), 45: (0.1
 LANE, SHOULDER, DITCH, CUT, FILL = 12 * FOOT, 4 * FOOT, 4 * FOOT, 1.0, 1.5
 # So many metres beside the road, slopes have to have reached the ground.
 REACH = 60
+# Rules that only the program itself looks at
+UNSEEN = ("What a driver sees", "Slopes of different legs")
 
 
 class Failure(Exception):
@@ -441,6 +443,14 @@ def the_surface(surface, ground, line, profile, rules):
     check(over == 0, "no triangle is turned over", f"{over}")
 
 
+def the_findings(said):
+    print("What the program says itself, in road.json")
+    broken = [f["what"] for f in said["findings"] if f["must"] and not f["kept"]]
+    check(not broken, "all rules that must hold are kept", ", ".join(broken))
+    lost = [name for name in UNSEEN if [f["must"] for f in said["findings"] if f["what"] == name] != [True]]
+    check(not lost, "the two that are not checked here are among them", ", ".join(lost))
+
+
 def the_costs(said, ground, line, profile, rules):
     print("What it costs")
     price, proof = said["prices"], said["proof"]
@@ -508,9 +518,7 @@ def main():
     the_banking(alignment, line, rules)
     the_profile(ground, line, profile, rules)
     the_surface(root.find(f"{NS}Surfaces/{NS}Surface"), ground, line, profile, rules)
-    print("What the program says itself, in road.json")
-    broken = [f["what"] for f in said["findings"] if f["must"] and not f["kept"]]
-    check(not broken, "all rules that must hold are kept", ", ".join(broken))
+    the_findings(said)
     the_costs(said, ground, line, profile, rules)
     print(f"\n{'Everything is as it was said to be.' if not check.failed else f'{check.failed} things are not as they should be.'}")
     return 1 if check.failed else 0

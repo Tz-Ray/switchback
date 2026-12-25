@@ -98,8 +98,8 @@ prices, and proves the bound by branch and bound. It covers
   do not overlap, how far slopes reach, and both ends;
 - the costs and the bound. It knows the rules itself and takes no limits from `road.json`.
 
-It does not cover what a driver sees, nor slopes of different legs that overlap. For these two it only asks whether the program found them
-kept. [test_verify.py](../tools/test_verify.py) gives it roads with mistakes, which it has to refuse.
+It does not cover what a driver sees, nor slopes of different legs that overlap. For these two it only insists that `road.json` has them among
+the rules that must hold, and kept. [test_verify.py](../tools/test_verify.py) gives it roads with mistakes, which it has to refuse.
 
 It looks at the ground every half metre, the program every metre. Looking at it every 12 cm changes the earthworks of either road here by
 0.8 %. So that is how exact the costs are, for these prices and this model of the ground.

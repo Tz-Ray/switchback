@@ -70,7 +70,12 @@ class Hillside:
             "icy": False,
             "prices": price,
             "cost": {"earthworks": works, "paving": price["paving"] * self.LENGTH},
-            "findings": [{"what": "Radius of curves", "must": True, "kept": True}, {"what": "Room to overtake", "must": False, "kept": False}],
+            "findings": [
+                {"what": "Radius of curves", "must": True, "kept": True},
+                {"what": "Room to overtake", "must": False, "kept": False},
+                {"what": "What a driver sees", "must": True, "kept": True},
+                {"what": "Slopes of different legs", "must": True, "kept": True},
+            ],
             "proof": {"bound": 1.0} | nothing,
         }
 
@@ -119,6 +124,23 @@ class Whole(unittest.TestCase):
         said = self.road.right()
         said["findings"][0]["kept"] = False
         self.assertEqual(self.road.refused(said), ["all rules that must hold are kept: Radius of curves"])
+
+    def test_the_rules_that_only_the_program_checks(self):
+        for name in ("What a driver sees", "Slopes of different legs"):
+            lost, broken = f"the two that are not checked here are among them: {name}", f"all rules that must hold are kept: {name}"
+            said = self.road.said()
+            self.assertEqual(refused(verify.the_findings, said), [])
+            [rule] = [f for f in said["findings"] if f["what"] == name]
+            rule["kept"] = False
+            self.assertEqual(refused(verify.the_findings, said), [broken])
+            rule["must"] = False
+            self.assertEqual(refused(verify.the_findings, said), [lost])
+            said["findings"].remove(rule)
+            self.assertEqual(refused(verify.the_findings, said), [lost])
+        said = self.road.right()
+        said["findings"] = []
+        [wrong] = self.road.refused(said)
+        self.assertEqual(wrong, "the two that are not checked here are among them: What a driver sees, Slopes of different legs")
 
     def test_limits_that_only_the_file_knows(self):
         # "Station 60 has to lie 50 m lower than station 20", and each metre is worth 500 $.
