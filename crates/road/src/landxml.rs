@@ -77,22 +77,32 @@ fn banking(out: &mut String, f: &Finished) -> std::fmt::Result {
     Ok(())
 }
 
-/// The finished road as triangles between the middle, the edges and the ends of the slopes at each station
+/// The finished road as triangles between the middle, the edges and the ends of the slopes at each station. Inside a sharp curve, a long slope
+/// ends beyond the centre of the curve, where the next stations lie the other way round. Triangles that would be turned over are left out.
 fn surface(out: &mut String, f: &Finished) -> std::fmt::Result {
     writeln!(out, r#"    <Surface name="finished" desc="middle and edges of the road, and where its slopes meet the ground">"#)?;
     writeln!(out, r#"      <Definition surfType="TIN">"#)?;
     writeln!(out, "        <Pnts>")?;
-    for i in 0..f.poses.len() {
-        for (j, (p, height)) in f.across(i).iter().enumerate() {
-            writeln!(out, r#"          <P id="{}">{:.3} {:.3} {height:.3}</P>"#, 5 * i + j + 1, p.y, p.x)?;
-        }
+    let points: Vec<(Point, f64)> = (0..f.poses.len()).flat_map(|i| f.across(i)).collect();
+    for (i, (p, height)) in points.iter().enumerate() {
+        writeln!(out, r#"          <P id="{}">{:.3} {:.3} {height:.3}</P>"#, i + 1, p.y, p.x)?;
     }
     writeln!(out, "        </Pnts>\n        <Faces>")?;
     for i in 0..f.poses.len() - 1 {
         for j in 1..5 {
             // From the left to the right, and forward
             let (a, b) = (5 * i + j, 5 * i + j + 1);
-            writeln!(out, "          <F>{a} {b} {}</F><F>{b} {} {}</F>", a + 5, b + 5, a + 5)?;
+            let mut faces = String::new();
+            for face in [[a, b, a + 5], [b, b + 5, a + 5]] {
+                let [p, q, r] = face.map(|k| points[k - 1].0);
+                // Square millimetres are lost when places are rounded.
+                if (q - p).left().dot(r - p) > 1e-3 {
+                    write!(faces, "<F>{} {} {}</F>", face[0], face[1], face[2])?;
+                }
+            }
+            if !faces.is_empty() {
+                writeln!(out, "          {faces}")?;
+            }
         }
     }
     writeln!(out, "        </Faces>\n      </Definition>\n    </Surface>")
@@ -190,11 +200,35 @@ mod tests {
         let pvi = numbers(&text, "PVI");
         assert!((pvi[1][0] - length).abs() < 1e-7 && (pvi[1][1] - (50.0 + 0.02 * 0.4 * length - 0.01 * 0.6 * length)).abs() < 1e-7);
         assert!((numbers(&text, "ParaCurve")[0][1] - (50.0 + 0.02 * 0.4 * length)).abs() < 1e-7);
-        // All triangles go anticlockwise.
-        let points = numbers(&text, "P");
-        for face in numbers(&text, "F") {
+        // On level ground no triangle is missing.
+        assert_eq!(turned_over(&text), 0);
+        assert_eq!(numbers(&text, "F").len(), 8 * (numbers(&text, "P").len() / 5 - 1));
+    }
+
+    /// How many triangles do not go anticlockwise
+    fn turned_over(text: &str) -> usize {
+        let points = numbers(text, "P");
+        let clockwise = |face: &Vec<f64>| {
             let [a, b, c] = [0, 1, 2].map(|i| &points[face[i] as usize - 1]);
-            assert!((b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]) > 0.0);
-        }
+            (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]) <= 0.0
+        };
+        numbers(text, "F").iter().filter(|f| clockwise(f)).count()
+    }
+
+    #[test]
+    fn no_triangle_is_turned_over_inside_a_hairpin() {
+        // Uphill on the inside: the cut goes on for more than the 41 m to the centre of the curve.
+        let radius = 41.148;
+        let hill = Terrain::new(point(0.0, 0.0), 10.0, 101, 101, |p| 50.0 + 0.45 * (p.x - 500.0).clamp(0.0, 40.0) + 0.02 * p.y);
+        let curve = Curve { centre: point(500.0, 500.0), radius, left: false, spiral: 41.148 };
+        let plan = Plan::new(point(900.0, 458.0), &[curve], point(900.0, 542.0)).unwrap();
+        let (length, height) = (plan.length(), |p: Point| hill.height(p));
+        let grades = Grades { start: height(point(500.0, 458.0)) - 34.0, length, slopes: vec![0.0], vertices: vec![] };
+        let road = Road { design: Design::new(25, false).unwrap(), plan, grades };
+        let f = Finished::new(&road, &hill);
+        assert!(f.poses.iter().zip(&f.crosses).any(|(p, c)| p.curvature < -0.024 && c.reach[1] > radius + 5.0));
+        let text = write(&f, &About { name: "hairpin", epsg: 26911, date: "2026-12-31", time: "00:00:00" });
+        assert!(numbers(&text, "F").len() < 8 * (f.poses.len() - 1));
+        assert_eq!(turned_over(&text), 0);
     }
 }
