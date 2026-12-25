@@ -3,9 +3,13 @@
 
     python3 tools/verify.py sites/rattlesnake.json results/rattlesnake
 
-Reads the line and the profile from road.xml as another program would, goes along them by numerical integration, digs the road into the ground
-itself, and works out what that costs. Then it takes the prices in road.json and proves with them that no other profile on this line, within
-the rules, costs less than the bound. Needs nothing but Python.
+Reads the line, its banking, the profile and the finished surface from road.xml as another program would, goes along them by numerical
+integration, digs the road into the ground itself, and works out what that costs. Then it takes the prices in road.json and proves with them
+that no other profile on this line, within the rules, costs less than the bound. It knows the rules itself: road.json only says for which
+speed the road is and whether there often is ice.
+
+It does not check what a driver sees, nor whether slopes of different legs overlap. For these two it only asks whether the program found them
+kept. Needs nothing but Python.
 """
 
 import argparse
@@ -20,7 +24,7 @@ from pathlib import Path
 FOOT = 0.3048
 NS = "{http://www.landxml.org/schema/LandXML-1.2}"
 
-# Radius (6 %, 8 %), length of the runoff (6 %, 8 %) in feet and grade in percent for each speed: WSDOT Design Manual, exhibits 1250-5, 1250-4,
+# Radius (6 %, 8 %), length of the runoff (6 %, 8 %) in feet and grade in percent for each speed: WSDOT Design Manual, exhibits 1250-6, 1250-5,
 # 1250-8 and 1220-2
 SPEEDS = {
     25: (145, 135, 105, 135, 10),
@@ -35,10 +39,12 @@ SPEEDS = {
 # Exhibit 1240-1: how wide two lanes are in a curve, in feet
 WIDTHS = [(3000, 24), (2000, 26), (1000, 27), (800, 28), (600, 29), (500, 30), (400, 31), (350, 32), (300, 33), (250, 35), (200, 37), (150, 41)]
 
+# AASHTO's method 5: the friction that is counted on, and how fast cars drive on average
+EACH = {25: (0.23, 24), 30: (0.20, 28), 35: (0.18, 32), 40: (0.16, 36), 45: (0.15, 40), 50: (0.14, 44), 55: (0.13, 48), 60: (0.12, 52)}
+
 LANE, SHOULDER, DITCH, CUT, FILL = 12 * FOOT, 4 * FOOT, 4 * FOOT, 1.0, 1.5
-REACH = 60.0
-# While a road is planned, its slopes have to reach the ground a little earlier.
-EARLIER = 57
+# So many metres beside the road, slopes have to have reached the ground.
+REACH = 60
 
 
 class Failure(Exception):
@@ -52,6 +58,10 @@ def check(good, what, detail=""):
 
 
 check.failed = 0
+
+
+def numbers(element):
+    return [float(x) for x in element.text.split()]
 
 
 class Ground:
@@ -152,6 +162,20 @@ class Rules:
         v2 = (self.speed * 1.609344) ** 2
         return v2 * abs(k) / (127 + v2 * abs(k) * (1 / self.bank - 127 * self.radius / v2))
 
+    def method_5(self, k):
+        """How much a curve must be banked"""
+        friction, running = EACH[self.speed]
+        v2, bend = self.speed**2, FOOT * abs(k)
+        sharpest, corner = 15 * (self.bank + friction) / v2, 15 * self.bank / running**2
+        h = self.bank * v2 / running**2 - self.bank
+        s1, s2 = h / corner, (friction - h) / (sharpest - corner)
+        middle = corner * (sharpest - corner) * (s2 - s1) / (2 * sharpest)
+        if bend <= corner:
+            by_friction = middle * (bend / corner) ** 2 + s1 * bend
+        else:
+            by_friction = middle * ((sharpest - bend) / (sharpest - corner)) ** 2 + h + s2 * (bend - corner)
+        return min(max(v2 * bend / 15 - by_friction, 0.0), self.bank)
+
     def wider(self, k):
         k = abs(k) * FOOT
         if k == 0:
@@ -162,6 +186,12 @@ class Rules:
                 return (before[1] + (k - before[0]) / (1 / radius - before[0]) * (width - before[1]) - 24) * FOOT
             before = (1 / radius, width)
         return 17 * FOOT * k * 150
+
+    def side(self, k, sign):
+        """How far the road goes to one side, and how much higher than the middle it is there"""
+        inside = sign * k > 0
+        edge = LANE + SHOULDER + (self.wider(k) if inside else 0)
+        return edge, self.banked(k) * edge * (-1 if inside else 1)
 
 
 class Section:
@@ -177,13 +207,11 @@ class Section:
         view = self.view(line, rules, station, x, y, angle)
         self.sides = []
         for sign in (1, -1):
-            inside = sign * k > 0
-            edge = LANE + SHOULDER + (rules.wider(k) if inside else 0)
-            rise = rules.banked(k) * edge * (-1 if inside else 1)
+            edge, rise = rules.side(k, sign)
             clear = LANE / 2 + sign * view if sign * view > 0.05 else 0.0
             over = rise * LANE / 2 / edge
             strips = []
-            for i in range(int(REACH / self.STEP) + 1):
+            for i in range(round(REACH / self.STEP) + 1):
                 offset = i * self.STEP
                 g = ground.height(x + sign * offset * left[0], y + sign * offset * left[1])
                 if offset <= edge:
@@ -210,14 +238,14 @@ class Section:
         return most
 
     def within(self):
-        """Below the first height a cut does not reach the ground early enough, and above the second a fill does not. The rule says that the
-        ground is looked at every metre, and where the slope begins, between two of these places."""
+        """Below the first height a cut does not reach the ground, and above the second a fill does not. The rule says that the ground is looked at
+        every metre, and where the slope begins, between two of these places."""
         low, high = -math.inf, math.inf
         for _, edge, begins, strips in self.sides:
-            metres = strips[:: round(1 / self.STEP)][: EARLIER + 1]
+            metres = strips[:: round(1 / self.STEP)]
 
             def there(offset, which):
-                i = min(int(offset), EARLIER - 1)
+                i = min(int(offset), REACH - 1)
                 return metres[i][which] + min(offset - i, 1) * (metres[i + 1][which] - metres[i][which])
 
             low = max(low, min([there(begins, 0)] + [m[0] for offset, m in enumerate(metres) if offset >= begins]))
@@ -304,18 +332,7 @@ def carrying(need, low, high, by):
     return max(best)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("site", type=Path)
-    parser.add_argument("folder", type=Path)
-    args = parser.parse_args()
-    ground = Ground(args.site)
-    said = json.loads((args.folder / "road.json").read_text())
-    root = ET.parse(args.folder / "road.xml").getroot()
-    alignment = root.find(f"{NS}Alignments/{NS}Alignment")
-    rules, line = Rules(said["speed"], said["icy"]), Line(alignment)
-    profile = Profile(alignment.find(f"{NS}Profile/{NS}ProfAlign"))
-
+def the_line(line, rules):
     print("The line, from road.xml")
     away = 0.0
     for p, q in zip(line.pieces, line.pieces[1:] + [None]):
@@ -330,7 +347,52 @@ def main():
     check(radius >= rules.radius - 1e-6, "no curve is too sharp", f"{radius:.1f} m, at least {rules.radius:.1f}")
     spirals = [p["length"] for p in line.pieces if p["kind"] == "Spiral"]
     check(min(spirals, default=math.inf) >= rules.runoff - 1e-6, "banking has room to begin", f"{min(spirals, default=0):.1f} m, at least {rules.runoff:.1f}")
+    # What programs draw a curve from: its centre, where the straight lines at its ends meet, and by how much it turns
+    off = turned = 0.0
+    for p in line.pieces:
+        (x, y), k, xml = p["at"], p["k"], p["xml"]
+        turn = p["length"] * (k[0] + k[1]) / 2
+        if p["kind"] == "Curve":
+            cy, cx = numbers(xml.find(NS + "Center"))
+            off = max(off, math.dist((cx, cy), (x - math.sin(p["angle"]) / k[0], y + math.cos(p["angle"]) / k[0])))
+            turned = max(turned, abs(float(xml.get("delta")) - math.degrees(abs(turn))))
+        elif p["kind"] == "Spiral":
+            py, px = numbers(xml.find(NS + "PI"))
+            for (ax, ay), angle in ((p["at"], p["angle"]), (p["end"], p["angle"] + turn)):
+                off = max(off, abs((px - ax) * math.sin(angle) - (py - ay) * math.cos(angle)))
+            turned = max(turned, abs(float(xml.get("theta")) - math.degrees(abs(turn))))
+    check(off < 1e-4 and turned < 1e-5, "centres, corners and angles fit the curves", f"{off * 1000:.4f} mm and {turned:.7f} degrees off at most")
 
+
+def the_banking(alignment, line, rules):
+    print("The banking, from road.xml")
+    bends = [p for p in line.pieces if p["kind"] == "Curve"]
+    all_ = alignment.findall(NS + "Superelevation")
+    check(len(all_) == len(bends), "every curve is banked", f"{len(all_)} of {len(bends)}")
+    off = wrong = most = away = before = 0.0
+    for p, xml in zip(bends, all_):
+        value = {e.tag.removeprefix(NS): e.text for e in xml}
+        rate, k = float(value["FullSuperelev"]) / 100, p["k"][0]
+        # Down to the right is positive.
+        off = max(off, abs(rate + math.copysign(rules.banked(k), k)))
+        wrong, most = max(wrong, abs(abs(rate) - rules.method_5(k))), max(most, abs(rate))
+        i = line.pieces.index(p)
+        begins, ends = line.pieces[i - 1]["from"], line.pieces[i + 1]["from"] + line.pieces[i + 1]["length"]
+        full = p["from"], p["from"] + p["length"]
+        names = ("BeginRunoffSta", "FullSuperSta", "RunoffSta", "StartofRunoutSta")
+        away = max([away] + [abs(float(value[name]) - at) for name, at in zip(names, (begins, *full, ends))])
+        # The straight line between two curves belongs to only one of them at a time.
+        first, last = float(value["BeginRunoutSta"]), float(value["EndofRunoutSta"])
+        away = max(away, before - first, first - begins, ends - last)
+        before = last
+    away = max(away, before - line.length)
+    check(off < 1e-5, "to the inside, and as much as the formula says", f"{100 * off:.4f} % off at most")
+    check(wrong < 0.005, "that is what AASHTO's method 5 asks for", f"{100 * wrong:.2f} % off at most")
+    check(most <= rules.bank + 1e-5, "no curve is banked too much", f"{100 * most:.1f} %, at most {100 * rules.bank:.0f}")
+    check(away < 1e-3, "it begins and ends with the spirals")
+
+
+def the_profile(ground, line, profile, rules):
     print("The profile, from road.xml")
     steepest = max(map(abs, profile.slopes))
     check(steepest <= rules.grade + 1e-7, "no grade is too steep", f"{100 * steepest:.2f} %, at most {100 * rules.grade:.0f}")
@@ -344,6 +406,42 @@ def main():
     ends = [abs(profile.height(s) - ground.height(*line.at(s)[:2])) for s in (0.0, line.length)]
     check(max(ends) < 1e-3, "both ends meet the ground")
 
+
+def the_surface(surface, ground, line, profile, rules):
+    """Five points for each station, from the left to the right: where the slope ends, edge, middle, edge, and the other slope"""
+    print("The finished surface, from road.xml")
+    points = [numbers(p) for p in surface.iter(NS + "P")]
+    n = len(points) // 5
+    check(len(points) == 5 * n and n > 1, "five points for each station", f"{len(points)}")
+    road = lost = steep = far = 0.0
+    for i in range(n):
+        s = line.length * i / (n - 1)
+        x, y, angle, k = line.at(s)
+        left, z = (-math.sin(angle), math.cos(angle)), profile.height(s)
+        toe_left, edge_left, middle, edge_right, toe_right = points[5 * i : 5 * i + 5]
+        road = max(road, math.dist(middle, (y, x, z)))
+        for sign, edge, toe in ((1, edge_left, toe_left), (-1, edge_right, toe_right)):
+            wide, rise = rules.side(k, sign)
+            road = max(road, math.dist(edge, (y + sign * wide * left[1], x + sign * wide * left[0], z + rise)))
+            # The end of a slope lies straight beside the road and on the ground.
+            away = sign * ((toe[1] - x) * left[0] + (toe[0] - y) * left[1])
+            aside = (toe[1] - x) * left[1] - (toe[0] - y) * left[0]
+            far = max(far, away)
+            lost = max(lost, abs(aside), abs(toe[2] - ground.height(toe[1], toe[0])), wide - away)
+            steep = max(steep, z + rise - (away - wide) / FILL - toe[2], toe[2] - (z + rise + max(away - wide - DITCH, 0) / CUT))
+    check(road < 0.002, "middle and edges are where line, profile and banking put them", f"{1000 * road:.1f} mm off at most")
+    check(lost < 0.01, "slopes end on the ground", f"{1000 * lost:.1f} mm off at most")
+    # The program goes sideways by metres and in straight lines, also over the place in between where a slope begins.
+    check(steep < 0.3, "and are not steeper than they may be", f"{100 * steep:.0f} cm off at most")
+    check(far < REACH, "and not too far away", f"{far:.1f} m, at most {REACH}")
+    over = 0
+    for face in surface.iter(NS + "F"):
+        (ay, ax, _), (by, bx, _), (cy, cx, _) = (points[int(i) - 1] for i in face.text.split())
+        over += (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) <= 0
+    check(over == 0, "no triangle is turned over", f"{over}")
+
+
+def the_costs(said, ground, line, profile, rules):
     print("What it costs")
     price, proof = said["prices"], said["proof"]
     n = len(proof["earth"])
@@ -379,12 +477,6 @@ def main():
         for j, factor in ((i - 1, 1), (i, -2), (i + 1, 1)):
             pull[j] += factor * (sag - crest)
         sum_ -= step * step * (crest * rules.crest + sag * rules.sag)
-    for a, b, part, limit, up, down in proof["pairs"]:
-        up, down = max(up, 0.0), max(down, 0.0)
-        pull[a] -= up - down
-        pull[b] += (1 - part) * (up - down)
-        pull[b + 1] += part * (up - down)
-        sum_ -= limit * (up + down)
     for i, s in enumerate(sections):
         lowest, highest = max(proof["lowest"][i], 0.0), max(proof["highest"][i], 0.0)
         if lowest or highest:
@@ -399,6 +491,27 @@ def main():
             sum_ += least(s, of_cut, of_fill, pull[i], share[i], s.middle - 100, s.middle + 100)
     check(abs(sum_ / proof["bound"] - 1) < 0.004, "the bound", f"{sum_:,.0f}, said to be {proof['bound']:,.0f}")
     check(sum_ <= cost, "this road is not cheaper than the bound", f"it costs {100 * (cost / sum_ - 1):.2f} % more")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("site", type=Path)
+    parser.add_argument("folder", type=Path)
+    args = parser.parse_args()
+    ground = Ground(args.site)
+    said = json.loads((args.folder / "road.json").read_text())
+    root = ET.parse(args.folder / "road.xml").getroot()
+    alignment = root.find(f"{NS}Alignments/{NS}Alignment")
+    rules, line = Rules(said["speed"], said["icy"]), Line(alignment)
+    profile = Profile(alignment.find(f"{NS}Profile/{NS}ProfAlign"))
+    the_line(line, rules)
+    the_banking(alignment, line, rules)
+    the_profile(ground, line, profile, rules)
+    the_surface(root.find(f"{NS}Surfaces/{NS}Surface"), ground, line, profile, rules)
+    print("What the program says itself, in road.json")
+    broken = [f["what"] for f in said["findings"] if f["must"] and not f["kept"]]
+    check(not broken, "all rules that must hold are kept", ", ".join(broken))
+    the_costs(said, ground, line, profile, rules)
     print(f"\n{'Everything is as it was said to be.' if not check.failed else f'{check.failed} things are not as they should be.'}")
     return 1 if check.failed else 0
 
